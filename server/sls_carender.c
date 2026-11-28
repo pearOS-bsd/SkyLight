@@ -4,6 +4,9 @@
  * Wire (SOCK_STREAM): records  u32 type, u32 length, payload.
  *   type 1: a commit message (the bytes of the Mach message of the render server protocol, from the header on)
  *   type 2: out-of-line data of a message that follows: u32 message number, u32 descriptor, the bytes (sent before the message that names them)
+ *   type 5: the newest image of an image queue: u32 message number, u32 descriptor (the queue's memory), u32 IOSurface id, u32 order
+ * and from WindowServer to carender-stub:
+ *   type 10: watch an image queue: u32 message number, u32 descriptor, u32 capacity (the ImageQueue object of a layer names that memory)
  * The window: one for the whole scene for now (the screen's size).  WSD_CA_LEVEL sets its level (default 5). */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +36,12 @@ static uint8_t *ool_take(void *ctx, int msg, int desc, size_t *sz)
 		if (ool[i].used && ool[i].msg == msg && ool[i].desc == desc) { uint8_t *d = ool[i].data; *sz = ool[i].size; ool[i].used = 0; return d; }
 	return NULL;
 }
+static int feeding_fd = -1;		/* the carender-stub whose commit is being decoded: the image queues it names are watched by it */
+static void queue_watch(int msg, int desc, int cap)
+{
+	uint32_t rec[5] = { 10, 12, (uint32_t)msg, (uint32_t)desc, (uint32_t)cap };
+	if (feeding_fd >= 0 && write(feeding_fd, rec, sizeof rec) != (ssize_t)sizeof rec && getenv("CA_DEBUG")) fprintf(stderr, "wscarender: watch request not sent\n");
+}
 static void ool_put(int msg, int desc, const uint8_t *d, size_t n)
 {
 	int slot = -1;
@@ -59,6 +68,7 @@ int wsd_ca_listen(const char *path)
 	umask(old);
 	if (b < 0 || listen(s, 4) < 0) { close(s); return -1; }
 	ca_set_ool_loader(ool_take, NULL);
+	ca_set_queue_watcher(queue_watch);
 	for (int i = 0; i < CA_MAXC; i++) cl[i].fd = -1;
 	return s;
 }
@@ -228,8 +238,10 @@ int wsd_ca_read(int fd, ws_server *srv, int sw, int sh)
 			if (len > (64u << 20)) { close(fd); cl[ci].fd = -1; return -1; }
 			if (cl[ci].n - p - 8 < len) break;
 			const uint8_t *pl = cl[ci].buf + p + 8;
+			feeding_fd = fd;
 			if (type == 3 && len > 4) { uint32_t pid; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } memcpy(&pid, pl, 4); int si = ca_feed_key(pid, pl + 4, len - 4); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
 			else if (type == 1) { if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } int si = ca_feed(pl, len); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
+			else if (type == 5 && len >= 16) { uint32_t q[4]; memcpy(q, pl, 16); int si = ca_queue_frame((int)q[0], (int)q[1], q[2]); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
 			else if (type == 2 && len >= 8) { uint32_t m, d; memcpy(&m, pl, 4); memcpy(&d, pl + 4, 4); ool_put((int)m, (int)d, pl + 8, len - 8); ool_pending = (int)m; }
 			p += 8 + len;
 		}
