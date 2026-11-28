@@ -151,7 +151,11 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_set_window_level(srv, ca_cwins[scene][slot], lvl);
 	}
 	if ((b = ws_window_backing(srv, ca_cwins[scene][slot])) == NULL) return;
-	if (root >= 0) ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
+	if (root >= 0) {
+		ws_surface *u = bound && !getenv("WSD_NO_UNDER") ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
+		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
+		else ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
+	}
 	if (bound && ws_window_exists(srv, ca_cwins[scene][slot])) {
 		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, ca_cwins[scene][slot]);
 		if (bon && !ron) ws_order_window(srv, ca_cwins[scene][slot], WS_ABOVE, bound);
@@ -165,7 +169,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (root >= 0 && getenv("WSD_CA_DEBUG")) { size_t nz = 0; for (int yy = 0; yy < b->h; yy++) for (int xx = 0; xx < b->w; xx++) if (((const uint8_t *)b->px)[yy * b->stride + xx * 4 + 3]) nz++; fprintf(stderr, "WindowServer: context %u painted into %dx%d: %zu non-transparent pixels\n", (unsigned)ctx, b->w, b->h, nz); }
 	if (root >= 0 && bound) {		/* the Liquid Glass of the context (CASDFElementLayers): the glass of the window it is bound to, drawn by the compositor under the content */
 		ca_glass gl[32]; int ng = ca_scene_glass(scene, root, b->h, gl, 32);
-		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].under_m, gl[q].backdrop_id, (int)ca_scene_ctx(scene)); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
+		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].under_m, gl[q].backdrop_id, (int)ca_scene_ctx(scene)); ws_set_window_glass_group(srv, bound, q, gl[q].nel, (const int (*)[5])gl[q].el, gl[q].smooth); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
 		ca_glass_used[scene][slot] = ng;
 	}
 	else ca_paint_scene(scene, b->px, b->w, b->h, (int)b->stride);
