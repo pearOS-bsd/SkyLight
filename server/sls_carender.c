@@ -42,6 +42,15 @@ static void queue_watch(int msg, int desc, int cap, int pdesc)
 	uint32_t rec[6] = { 10, 16, (uint32_t)msg, (uint32_t)desc, (uint32_t)cap, (uint32_t)pdesc };
 	if (feeding_fd >= 0 && write(feeding_fd, rec, sizeof rec) != (ssize_t)sizeof rec && getenv("CA_DEBUG")) fprintf(stderr, "wscarender: watch request not sent\n");
 }
+/* the luma of a glass's backdrop (CA::OGL::update_backdrop_luma sends BackdropDidChangeLuma 0x9dd9 to the client): type 11 to carender-stub (u32 pid, u64 layer id, f32 luma), which has the client's port */
+static int stub_fd = -1;
+void ws_glass_luma(int owner, uint64_t backdrop_id, float luma)
+{
+	uint32_t rec[2 + 4]; rec[0] = 11; rec[1] = 16;
+	memcpy(&rec[2], &owner, 4); memcpy(&rec[3], &backdrop_id, 8); memcpy(&rec[5], &luma, 4);
+	if (stub_fd >= 0 && write(stub_fd, rec, sizeof rec) != (ssize_t)sizeof rec && getenv("CA_DEBUG")) fprintf(stderr, "wscarender: luma not sent\n");
+	if (getenv("CA_DEBUG_LUMA")) fprintf(stderr, "wscarender: backdrop %llx of %d: luma %.4f\n", (unsigned long long)backdrop_id, owner, luma);
+}
 static void ool_put(int msg, int desc, const uint8_t *d, size_t n)
 {
 	int slot = -1;
@@ -156,7 +165,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (root >= 0 && getenv("WSD_CA_DEBUG")) { size_t nz = 0; for (int yy = 0; yy < b->h; yy++) for (int xx = 0; xx < b->w; xx++) if (((const uint8_t *)b->px)[yy * b->stride + xx * 4 + 3]) nz++; fprintf(stderr, "WindowServer: context %u painted into %dx%d: %zu non-transparent pixels\n", (unsigned)ctx, b->w, b->h, nz); }
 	if (root >= 0 && bound) {		/* the Liquid Glass of the context (CASDFElementLayers): the glass of the window it is bound to, drawn by the compositor under the content */
 		ca_glass gl[32]; int ng = ca_scene_glass(scene, root, b->h, gl, 32);
-		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].under_m); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
+		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].under_m, gl[q].backdrop_id, (int)ca_scene_ctx(scene)); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
 		ca_glass_used[scene][slot] = ng;
 	}
 	else ca_paint_scene(scene, b->px, b->w, b->h, (int)b->stride);
@@ -238,7 +247,7 @@ int wsd_ca_read(int fd, ws_server *srv, int sw, int sh)
 			if (len > (64u << 20)) { close(fd); cl[ci].fd = -1; return -1; }
 			if (cl[ci].n - p - 8 < len) break;
 			const uint8_t *pl = cl[ci].buf + p + 8;
-			feeding_fd = fd;
+			feeding_fd = fd; stub_fd = fd;
 			if (type == 3 && len > 4) { uint32_t pid; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } memcpy(&pid, pl, 4); int si = ca_feed_key(pid, pl + 4, len - 4); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
 			else if (type == 1) { if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } int si = ca_feed(pl, len); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
 			else if (type == 5 && len >= 16) { uint32_t q[4]; memcpy(q, pl, 16); int si = ca_queue_frame((int)q[0], (int)q[1], q[2]); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
