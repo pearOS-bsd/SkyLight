@@ -140,18 +140,19 @@ static void shade(ws_surface *dst, int light, double v)
  * which the compositor adds to what is below. */
 static void capsule(ws_surface *dst, int x0, int x1)
 {
+	/* white laid over the bar with an alpha of 0.133 at the top to 0.098 at the bottom (Mac VM, Finder's File menu open over a grey picture: +19 at row 4 and +14 at row 25
+	 * over a bar of 112, an anti-aliased edge, rows 3..26, radius 12), under the title's ink */
 	const int y0 = 3, y1 = 27; const double rad = 12.0;
 	for (int y = y0; y < y1 && y < dst->h; y++) {
-		int add = (int)(36.0 - (y - 4) * (8.0 / 22.0) + 0.5);
+		double al = 0.133 - (y - 4) * (0.035 / 21.0);
 		for (int x = x0; x <= x1; x++) {
 			if (x < 0 || x >= dst->w) continue;
 			double px = x + 0.5, py = y + 0.5, cx = px < x0 + rad ? x0 + rad : px > x1 + 1 - rad ? x1 + 1 - rad : px, cy = py < y0 + rad ? y0 + rad : py > y1 - rad ? y1 - rad : py;
 			double d = sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) - rad + 0.5, cov = d <= 0 ? 1 : d >= 1 ? 0 : 1 - d;
 			if (cov <= 0) continue;
 			uint8_t *p = (uint8_t *)dst->px + (size_t)y * dst->stride + (size_t)x * 4;
-			unsigned a = p[3], v = (unsigned)(add * cov + 0.5);
-			for (int c = 0; c < 3; c++) { unsigned o = p[c] + v * (255 - a) / 255; p[c] = (uint8_t)(o > 255 ? 255 : o); }   /* under the title's ink (premultiplied: the light shows where the ink does not cover) */
-			if (!p[3]) p[3] = 1;
+			unsigned k = 255 - p[3], w = (unsigned)(255.0 * al * cov + 0.5);
+			for (int c = 0; c < 4; c++) { unsigned o = p[c] + w * k / 255; p[c] = (uint8_t)(o > 255 ? 255 : o); }	/* premultiplied white under what is there */
 		}
 	}
 }
