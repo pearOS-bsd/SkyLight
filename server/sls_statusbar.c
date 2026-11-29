@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include "wsd_priv.h"
 #include "sls_statusbar.h"
+extern void wsd_tell_window_moved(uint32_t wid);	/* WindowServer/src/wsd.c: the AppKit-defined "window moved" event for the owner */
 
 #define SB_MAX 64
 static struct { uint32_t wid; uint64_t prio, flags; } sb[SB_MAX];
@@ -44,6 +45,6 @@ void sls_statusbar_layout(int screen_w)
 		if (ws_window_frame(srv, sb[i].wid, &f) != 0 || f.w <= 0) continue;
 		if (!ws_window_on_screen(srv, sb[i].wid)) continue;	/* an item that is not shown takes no room */
 		x -= f.w;
-		if (f.x != x || f.y != 0) { ws_move_window(srv, sb[i].wid, x, 0); if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: status bar: window %u to %d\n", sb[i].wid, x); }
+		if (f.x != x || f.y != 0) { ws_move_window(srv, sb[i].wid, x, 0); wsd_tell_window_moved(sb[i].wid); if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: status bar: window %u to %d\n", sb[i].wid, x); }
 	}
 }

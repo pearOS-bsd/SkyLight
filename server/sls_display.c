@@ -111,6 +111,13 @@ static void *rt_page_thread(void *arg)
 int sls_display_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
+	if (h->msgh_id == 30473) {	/* IsDisplayChangedSeedValid: seed@0x20, size 0x24; reply 0x28: retcode, the answer as a byte at 0x24 (decompiled SLSIsDisplayChangedSeedValid, macOS 26.7.2).
+				 * AppKit asks it in +[NSCGSDisplayConfiguration displaysWillChange] (= !valid) and ignores the window-moved events of the server while the displays
+				 * "will change" (-[NSWindow _windowMoved:]).  The displays of this server never reconfigure (the seed does not change: sls_window.c,
+				 * MoveWindowOnMatchingDisplayChangedSeed), so every seed is valid.  The recorded reply (sls_harvest.c) said 0: the status item windows never learnt their place. */
+		if (!simple_ok(h, len, 0x24)) return reply_simple(c->fd, h, -304);
+		return reply_value(c->fd, h, 1);
+	}
 	if (h->msgh_id == SLS_MSG_GetRealtimeDisplayInfoShmem) {                  /* size 0x18; the reply (32107) is complex, 0x28 bytes, one port: a memory of 0x1408 bytes that CoreDisplay maps (GetLatestRealtimeDisplayInfoMemory).
 		 * Layout of a real dump (an idle display): u32 main display id twice, floats 1.0 and 2.0, zeros up to 0x1400, then XXH64 of the 0x1400 bytes.  The real server updates it with the timing of the display; ours has no
 		 * timing to give, the page stays as it is.  Without it CoreDisplay logs "Fail to get RealtimeDisplayInfoShmem port" and SwiftUI's first graph update fails. */
