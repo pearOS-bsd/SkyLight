@@ -218,6 +218,11 @@ ws_wid sls_render_bound_window(ws_wid rw)
 
 static void repaint(ws_server *srv, int sw, int sh)
 {
+	{	/* a CALayerHost shows another scene (the content of a hosted status item comes from the application's process): the scenes that host follow every change */
+		int any = 0;
+		for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) if (ca_dirty[i]) any = 1;
+		if (any) for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) if (ca_scene_hosts(i)) ca_dirty[i] = 1;
+	}
 	for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) {
 		int nr = ca_scene_nroots(i);
 
