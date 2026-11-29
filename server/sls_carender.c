@@ -160,7 +160,8 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		if (!w) return;
 		ca_cwins[scene][slot] = w; ca_cw[scene][slot] = fr.w; ca_ch[scene][slot] = fr.h; ca_bwins[scene][slot] = bound;
 		ws_set_window_level(srv, w, bound ? lvl : (lv ? atoi(lv) : 5));
-		if (bound) { ws_rect none = { 0, 0, 0, 0 }; ws_window_set_event_shape(srv, w, &none, 1); }	/* the render window of a client's window only shows its content: pointer events go to the client's window below it */
+		{ ws_rect none = { 0, 0, 0, 0 }; ws_window_set_event_shape(srv, w, &none, 1); }	/* a render window only shows content: pointer events go to what is below it (the client's window when it is bound; an unbound one, a client's
+		 * whole scene or a context without its window yet, covered the screen above the applications and took every click: windows could not be moved) */
 		if (!bound || ws_window_on_screen(srv, bound)) ws_order_window(srv, w, WS_ABOVE, bound ? bound : 0);	/* the render window of a window that AppKit never ordered in (a hidden helper: TUINSWindow 500 x 500, isVisible false on the Mac too) stays out */
 		fprintf(stderr, "WindowServer: render context %u (client %u): window %u%s (%d,%d %dx%d)\n", (unsigned)ctx, (unsigned)ca_scene_ctx(scene), (unsigned)w, bound ? " at the window of the client" : "", fr.x, fr.y, fr.w, fr.h);
 	} else if (bound) {
