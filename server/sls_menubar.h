@@ -23,4 +23,6 @@ void sls_menubar_tracking(uint32_t owner, int active);          /* kSLMenuBarTra
 uint32_t sls_menubar_window(void);                              /* the window "Menubar" (0 when there is none) */
 uint32_t sls_menubar_shown_owner(void);                         /* the connection whose bar is on the screen (0: none) */
 uint32_t sls_menubar_shown_image(void);                         /* the image window of that bar (0: none) */
+void sls_menubar_force_inactive(uint32_t owner);	/* SLSResignActiveAppearanceWhileActive: this owner's bar shows the inactive images */
+void sls_menubar_clear_forced_inactive(void);		/* a status item was clicked (PKGRetargetEventForStatusItems clears it) */
 #endif

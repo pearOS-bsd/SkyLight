@@ -85,13 +85,24 @@ int sls_menubar_owner_has_bar(uint32_t owner)
 	return r && ws_window_exists(srv, r->wid[0]);
 }
 
-/* the ink over the picture under the bar: light (1) over a dark picture, dark (0) over a light one.  The window server of the Mac takes the average
- * colour of what is under the bar (Payload::average_color(CGRect) of its SkyLight); the threshold is not measured yet: 140 of 255 in luma, as the
- * AppKit of pearOS used (AppKit/back-wsd/WsdAppearance.m).  The picture is the lowest window that covers the bar (the desktop picture). */
-static int wants_light_ink(int sw)
+/* The ink over the picture under the bar and the shade the bar puts on that picture, measured on the Mac VM (macOS 26.7.2, dark appearance; research/menubar-wire/README.md,
+ * "Light or dark ink"): uniform grey desktop pictures of luma v, the bar captured with screencapture.  Light ink up to v = 193, dark ink from v = 195 (Payload::average_color
+ * of the Mac's SkyLight takes the average colour under the bar).  Under light ink the bar darkens a picture brighter than 110 (190 shows as 139); under dark ink it lightens
+ * it (195 shows as 207).  The tables are those measurements; between them the shade is interpolated.  The picture is the lowest window that covers the bar (the desktop picture).
+ * Returns 1 for light ink; *luma gets the average (-1 when no picture was found). */
+static const int shade_light[][2] = { { 110, 110 }, { 115, 111 }, { 120, 112 }, { 125, 113 }, { 130, 114 }, { 140, 118 }, { 150, 121 }, { 160, 125 }, { 170, 129 }, { 180, 134 }, { 190, 139 }, { 193, 142 } };
+static const int shade_dark[][2] = { { 195, 207 }, { 197, 209 }, { 199, 210 }, { 200, 211 }, { 210, 217 }, { 220, 224 }, { 230, 233 }, { 240, 241 }, { 255, 255 } };
+static double shade_of(const int (*t)[2], int n, double v)
+{
+	if (v <= t[0][0]) return t[0][1] + (v - t[0][0]);	/* below the table: the first difference (none under light ink below 110) */
+	for (int i = 1; i < n; i++) if (v <= t[i][0]) return t[i - 1][1] + (t[i][1] - t[i - 1][1]) * (v - t[i - 1][0]) / (double)(t[i][0] - t[i - 1][0]);
+	return t[n - 1][1];
+}
+static int wants_light_ink(int sw, double *luma)
 {
 	ws_wid list[512]; int n = ws_list_windows(srv, 0, 1, list, 512);
 	if (n > 512) n = 512;
+	*luma = -1;
 	for (int i = n - 1; i >= 0; i--) {
 		int lv; ws_rect f;
 		if (list[i] == mbwin || ws_window_level(srv, list[i], &lv) || lv >= 24 || ws_window_frame(srv, list[i], &f) || f.x > 0 || f.y > 0 || f.x + f.w < sw || f.y + f.h < 30) continue;
@@ -102,10 +113,25 @@ static int wants_light_ink(int sw)
 			const uint8_t *p = (const uint8_t *)b->px + (size_t)y * b->stride + (size_t)x * 4;
 			sum += 0.0722 * p[0] + 0.7152 * p[1] + 0.2126 * p[2]; cnt++;
 		}
-		if (cnt) return sum / cnt < 140;
+		if (cnt) { *luma = sum / cnt; return *luma < 194; }
 	}
 	const char *ap = getenv("WSD_APPEARANCE");
 	return !(ap && !strcmp(ap, "light"));
+}
+
+/* the shade of the bar under the ink (premultiplied: black with alpha a darkens, white with alpha a lightens), laid under what compose() drew */
+static void shade(ws_surface *dst, int light, double v)
+{
+	if (v < 0) return;
+	double out = light ? shade_of(shade_light, (int)(sizeof shade_light / sizeof shade_light[0]), v) : shade_of(shade_dark, (int)(sizeof shade_dark / sizeof shade_dark[0]), v);
+	double a = light ? (v > 0 && out < v ? 1.0 - out / v : 0.0) : (v < 255 && out > v ? (out - v) / (255.0 - v) : 0.0);
+	if (a <= 0.002) return;
+	unsigned sa = (unsigned)(a * 255 + 0.5), sc = light ? 0 : sa;
+	for (int y = 0; y < dst->h; y++) for (int x = 0; x < dst->w; x++) {
+		uint8_t *d = (uint8_t *)dst->px + (size_t)y * dst->stride + (size_t)x * 4;
+		unsigned k = 255 - d[3];
+		d[0] = (uint8_t)(d[0] + sc * k / 255); d[1] = (uint8_t)(d[1] + sc * k / 255); d[2] = (uint8_t)(d[2] + sc * k / 255); d[3] = (uint8_t)(d[3] + sa * k / 255);
+	}
 }
 
 /* The highlight of the open menu, measured on the Mac VM (research/menubar-wire: the bar with the File, mbapp and Format menus open against the bar without): a rounded rectangle
@@ -155,6 +181,12 @@ static void compose(ws_surface *dst, const ws_surface *src, int cell)
 	}
 }
 
+/* SLSResignActiveAppearanceWhileActive (the Mac's window server keeps the pid of the connection in its session, PKGWindowClearForcedInactiveMenuBarIfNeeded clears it
+ * when the foreground application changes or a status item is clicked): the bar of that owner shows the inactive images */
+static uint32_t forced_inactive;
+void sls_menubar_force_inactive(uint32_t owner) { forced_inactive = owner; last_sig = 0; }
+void sls_menubar_clear_forced_inactive(void) { if (forced_inactive) { forced_inactive = 0; last_sig = 0; } }
+
 void sls_menubar_refresh(int sw, int sh)
 {
 	(void)sh;
@@ -163,9 +195,12 @@ void sls_menubar_refresh(int sw, int sh)
 	struct mbrec *r = owner ? rec_for(owner, 0) : NULL;
 	ws_surface *src = NULL;
 	int light = 0, which = 0;
+	double luma = -1;
 	if (r && ws_window_exists(srv, r->wid[0])) {
-		light = wants_light_ink(sw);
-		which = light ? 0 : 1;                                        /* the active images; the inactive ones (2, 3) are not used yet */
+		light = wants_light_ink(sw, &luma);
+		if (forced_inactive && forced_inactive != owner) forced_inactive = 0;	/* another application came to the front */
+		which = (light ? 0 : 1) + (forced_inactive == owner ? 2 : 0);	/* wid[]: Light, Dark, InactiveLight, InactiveDark */
+		if (!r->wid[which]) which &= 1;
 		src = sls_render_backing(r->wid[which]);                       /* AppKit of the Mac: the window's layers, painted by the window server */
 		if (!src) {                                                   /* a client that draws the window into a buffer (the AppKit of pearOS, back-wsd): its flushed pixels */
 			uint64_t ser = 0; src = ws_window_pixels(srv, r->wid[which], &ser);
@@ -197,10 +232,11 @@ void sls_menubar_refresh(int sw, int sh)
 		int i = cy < 30 ? cell_at(r, cx, &c0, &c1) : -1;
 		if (i >= 0 && i != r->hi) r->hi = i;
 	}
-	uint64_t sig = ((uint64_t)r->wid[which] << 32) ^ ((uint64_t)owner << 8) ^ (uint64_t)(r->tracking ? r->hi + 2 : 0);
+	uint64_t sig = ((uint64_t)r->wid[which] << 32) ^ ((uint64_t)owner << 8) ^ (uint64_t)(r->tracking ? r->hi + 2 : 0) ^ ((uint64_t)(luma < 0 ? 0 : (int)luma + 1) << 20);
 	if (sig != last_sig || src_dirty) {
 		last_sig = sig; src_dirty = 0;
 		compose(dst, src, r->nbreak > 0 ? r->brk[0] : (int)r->first_max_x);
+		shade(dst, light, luma);
 		if (r->tracking && r->hi >= 0 && r->hi < r->nbreak) { int c0 = r->hi ? r->brk[r->hi - 1] : 10, c1 = r->brk[r->hi] - 1; capsule(dst, c0 - 5, c1 + 4); }
 		ws_server_invalidate(srv);
 	}

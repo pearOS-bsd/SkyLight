@@ -7,6 +7,7 @@
  * ScreenLockWindow 0x28 (session@0x20, window@0x24); SleepWindows 0x2c (session@0x20, shield@0x24, auth@0x28); Cube 0x24 (byte@0x20); ClientDictionary complex 1, size 0x44, byte@0x27 = 1,
  * size@0x28 = @0x40, session@0x34, the bytes after the header. */
 #include "wsd_priv.h"
+#include "sls_menubar.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -136,7 +137,13 @@ int sls_sessctl_dispatch(conn *c, const uint8_t *buf, size_t len)
 	case 30638:                                                                   /* __XRegisterMenuBarAgent: size 0x24, byte@0x20: only a client with the menu bar agent entitlement may; none of ours has it: 1000 */
 		if (!simple_ok(h, len, 0x24)) return reply_simple(c->fd, h, -304);
 		return reply_simple(c->fd, h, 1000);
-	case 30489: case 30549: {                                                     /* __XScreenTimeSuppressWindows / __XUpdateAssessmentMode: complex, one OOL plist, size 0x38, size@0x28 = size@0x34 (-300 otherwise); both are for agents with a private entitlement that no client here holds: 1000 */
+	case 30549:                                                                   /* __XResignActiveAppearanceWhileActive (macOS 26.7.2, disassembled): size 0x18; only the foreground connection (1010 otherwise): its menu bar
+	                                                                              * shows the inactive images until another application comes to the front or a status item is clicked (sls_menubar.c) */
+		if (!simple_ok(h, len, 0x18)) return reply_simple(c->fd, h, -304);
+		if (ws_active_owner(srv) != c->id) return reply_simple(c->fd, h, 0x3f2);
+		sls_menubar_force_inactive(c->id);
+		return reply_simple(c->fd, h, 0);
+	case 30489: case 30548: {                                                     /* __XScreenTimeSuppressWindows / __XUpdateAssessmentMode (30548 in 26.7.2: the MIG table of SkyLight, entry 548): complex, one OOL plist, size 0x38, size@0x28 = size@0x34 (-300 otherwise); both are for agents with a private entitlement that no client here holds: 1000 */
 		if (!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size != 0x38 || len < 0x38 || rd32(buf, 0x18) != 1) return reply_simple(c->fd, h, -304);
 		if (buf[0x27] != 1 || rd32(buf, 0x28) != rd32(buf, 0x34)) return reply_simple(c->fd, h, -300);
 		return reply_simple(c->fd, h, 1000);

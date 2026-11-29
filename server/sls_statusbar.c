@@ -21,6 +21,8 @@ void sls_statusbar_register(uint32_t wid, uint64_t priority, uint64_t flags, flo
 	if (nsb < SB_MAX) { sb[nsb].wid = wid; sb[nsb].prio = priority; sb[nsb].flags = flags; nsb++; }
 }
 
+int sls_statusbar_is_item(uint32_t wid) { for (int i = 0; i < nsb; i++) if (sb[i].wid == wid) return 1; return 0; }
+
 void sls_statusbar_unregister(uint32_t wid)
 {
 	for (int i = 0; i < nsb; i++) if (sb[i].wid == wid) { sb[i] = sb[--nsb]; return; }
