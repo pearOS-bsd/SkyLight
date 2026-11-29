@@ -166,6 +166,15 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			if (r.bad) return 1001;
 			break;
 		}
+		case 1058: {					/* (macOS 26.7.2, number 58) SystemStatusBarRegisterSortedWindow: wid, priority (the sort key: ControlCenter's clock 0x7ffffff5, its icon 0x7fffffe1, Wi-Fi 1000),
+						 * the item's name (CFString: the autosave name), flags (0x490; 0x590 for the clock), a number (2; 0 for the clock), the width (a float), a number (0).  Decompiled:
+						 * PKGTransactionSystemStatusBarRegisterSortedWindow (SkyLight 26.7.2) reads packed, packed, CFString, packed, packed, float, packed, then, when the connection may manage the
+						 * status bar (CGXConnectionIsStatusBarManagementPermitted) and holds the window, SystemStatusBarRegisterWindow + a full rebuild of the status bar.  The client places its items
+						 * itself here (apps/controlcenter-cocoa); the server accepts the registration (the sorted layout of the status bar is not done by this server yet) */
+			(void)get_packed(&r); (void)get_packed(&r); skip_cfstring(&r); (void)get_packed(&r); (void)get_packed(&r); (void)get_float(&r); (void)get_packed(&r);
+			if (r.bad) return 1001;
+			break;
+		}
 		case 1107: {					/* SetWindowOverlayContext: wid, context */
 			(void)get_packed(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;
@@ -235,7 +244,7 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			(void)wid;                                                              /* content blur: accepted, drawn by the layer tree later */
 			break;
 		}
-		default: if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction op %#x not decoded\n", op); return 1001;                                                        /* a valid opcode this server does not decode yet */
+		default: if (getenv("WSD_TRACE")) { fprintf(stderr, "WindowServer: transaction op %#x not decoded:", op); for (size_t q = 0; q < r.n && q < 64; q++) fprintf(stderr, " %02x", r.p[q]); fprintf(stderr, "\n"); } return 1001;                                                        /* a valid opcode this server does not decode yet */
 		}
 	}
 	return 0;
