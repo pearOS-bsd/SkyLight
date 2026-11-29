@@ -152,7 +152,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	}
 	if ((b = ws_window_backing(srv, ca_cwins[scene][slot])) == NULL) return;
 	if (root >= 0) {
-		ws_surface *u = bound && !getenv("WSD_NO_UNDER") ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
+		ws_surface *u = bound && !(getenv("WSD_NO_UNDER") && *getenv("WSD_NO_UNDER")) ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
 		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
 		else ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
 	}
