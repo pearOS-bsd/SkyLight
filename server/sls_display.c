@@ -85,6 +85,9 @@ size_t sls_display_state(uint8_t *out, size_t cap, int W, int H)
 
 /* the realtime display data page (30504): the timestamps follow the vsync of a 59.976 Hz display, written by a thread every 16.673 ms like the real server does (a page that never changes made the display
  * link of CoreAnimation see a display that does not run) */
+#if !defined(CLOCK_UPTIME) && defined(CLOCK_UPTIME_RAW)
+#define CLOCK_UPTIME CLOCK_UPTIME_RAW	/* macOS (the CI build): the same clock, mach_absolute_time */
+#endif
 static uint8_t *rt_page; static int page_thread_started;
 static void rt_page_update(uint8_t *page)
 {
