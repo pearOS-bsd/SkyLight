@@ -20,6 +20,7 @@
 #include "ws.h"
 #include "ca_scene.h"
 #include "wsd_priv.h"
+#include "sls_menubar.h"
 #include <signal.h>
 #include <errno.h>
 
@@ -37,6 +38,13 @@ static uint8_t *ool_take(void *ctx, int msg, int desc, size_t *sz)
 	return NULL;
 }
 static int feeding_fd = -1;		/* the carender-stub whose commit is being decoded: the image queues it names are watched by it */
+/* the payload of a context: a transaction of the client's SkyLight that waited for this commit (the key of the scene is the client's pid) */
+static void ca_payload(uint32_t key, uint32_t ctx, const uint8_t *txn, size_t n)
+{
+	conn *c = wsd_conn_by_client_pid((int)key);
+	if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: payload of context %u (pid %u): transaction of %zu bytes, connection %u\n", ctx, key, n, c ? c->id : 0);
+	if (c && !(getenv("WSD_NO_CA_TXN") && *getenv("WSD_NO_CA_TXN"))) (void)sls_transaction_apply(c, txn, n);	/* WSD_NO_CA_TXN=1: not applied (a debugging aid) */
+}
 static void queue_watch(int msg, int desc, int cap, int pdesc)
 {
 	uint32_t rec[6] = { 10, 16, (uint32_t)msg, (uint32_t)desc, (uint32_t)cap, (uint32_t)pdesc };
@@ -78,6 +86,7 @@ int wsd_ca_listen(const char *path)
 	if (b < 0 || listen(s, 4) < 0) { close(s); return -1; }
 	ca_set_ool_loader(ool_take, NULL);
 	ca_set_queue_watcher(queue_watch);
+	ca_set_payload_handler(ca_payload);
 	for (int i = 0; i < CA_MAXC; i++) cl[i].fd = -1;
 	return s;
 }
@@ -151,6 +160,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_set_window_level(srv, ca_cwins[scene][slot], lvl);
 	}
 	if ((b = ws_window_backing(srv, ca_cwins[scene][slot])) == NULL) return;
+	if (root >= 0 && bound) sls_menubar_painted(bound);
 	if (root >= 0) {
 		ws_surface *u = bound && !(getenv("WSD_NO_UNDER") && *getenv("WSD_NO_UNDER")) ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
 		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
@@ -183,6 +193,13 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	}
 }
 
+/* the pixels of a client window: the backing of the render window that shows it (painted even when the window is not on the screen, like the menu-bar images of AppKit) */
+ws_surface *sls_render_backing(uint32_t wid)
+{
+	for (int i = 0; i < CA_WINS; i++) for (int j = 0; j <= CA_CTXS; j++) if (wid && ca_bwins[i][j] == wid && ca_cwins[i][j]) return ws_window_backing(srv, ca_cwins[i][j]);
+	return NULL;
+}
+
 /* the client's window that a render window shows: keyboard focus and events of the render window belong to it (0: not a render window of a client window) */
 ws_wid sls_render_bound_window(ws_wid rw)
 {
@@ -203,6 +220,7 @@ static void repaint(ws_server *srv, int sw, int sh)
 		if (getenv("WSD_CA_DEBUG")) for (int k = 0; k < nr && k < CA_CTXS; k++) { uint32_t cx = ca_scene_root_ctx(i, k); fprintf(stderr, "WindowServer:   scene %d root %d: context %u bound to window %u\n", i, k, (unsigned)cx, (unsigned)wsd_layer_ctx_window(cx)); }
 		if (getenv("WSD_CA_DEBUG")) { int nl, ni; ca_scene_info(i, &nl, &ni); fprintf(stderr, "WindowServer: scene %d (client %u): %d layers, %d images, %d contexts\n", i, (unsigned)ca_scene_ctx(i), nl, ni, nr); }
 	}
+	sls_menubar_refresh(sw, sh);
 	ws_server_invalidate(srv);
 }
 

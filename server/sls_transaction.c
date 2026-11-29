@@ -7,6 +7,7 @@
  * Message: complex, OOL descriptor (count@0x18 = 1, type@0x27, size@0x28), NDR@0x2c, flags@0x34, id64@0x38, inline length@0x40 (<= 0x4000), inline bytes@0x44,
  * repeated OOL size after the padded inline bytes; size = pad4(inline) + 0x48. Exactly one of inline / OOL carries the stream, else 1001. */
 #include "wsd_priv.h"
+#include "sls_menubar.h"
 #include "ws_region.h"
 #include <stdlib.h>
 #include <string.h>
@@ -161,6 +162,7 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			if (r.bad) return 1001;
 			break;
 		}
+		case 1071:					/* (macOS 26.7.2, number 71) wid and a byte (seen in AppKit's first CA-fenced transaction of a window, after SetWindowShadowProperties: 10 01 01): the name is not read yet; accepted */
 		case 1078: case 1079: case 1115: case 1117: {	/* (macOS 26.7.2) HasKeyAppearance, HasMainAppearance, ShouldIgnoreHDR, IsActiveOffscreen: wid, a byte */
 			(void)get_packed(&r); (void)get_byte(&r);
 			if (r.bad) return 1001;
@@ -175,6 +177,40 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			if (r.bad) return 1001;
 			break;
 		}
+		case 1096: {					/* (macOS 26.7.2, number 96) SetMenuBars (SLSTransactionSetMenuBars, decompiled with its per-bar block; the layout is in sls_menubar.c):
+						 * the global settings (4 numbers, 4 floats, 6 flag bytes), then the bars: an array of { 4 image windows, flags, display, a u64, 2 floats,
+						 * the space left for status items, the end of the Apple menu, 8 doubles, the array of title break offsets } */
+			for (int i = 0; i < 4; i++) (void)get_packed(&r);
+			for (int i = 0; i < 4; i++) (void)get_float(&r);
+			for (int i = 0; i < 6; i++) (void)get_byte(&r);
+			uint64_t nbars = get_packed(&r);
+			if (r.bad || nbars > 16) return 1001;
+			for (uint64_t b = 0; b < nbars; b++) {
+				sls_menubar mb; memset(&mb, 0, sizeof mb);
+				for (int i = 0; i < 4; i++) mb.wid[i] = (uint32_t)get_packed(&r);
+				mb.flags = (uint32_t)get_packed(&r); mb.display = (uint32_t)get_packed(&r); (void)get_packed(&r);
+				mb.revealed = get_float(&r); (void)get_float(&r);
+				mb.status_space = (uint32_t)get_packed(&r); mb.first_max_x = (uint32_t)get_packed(&r);
+				for (int i = 0; i < 8; i++) (void)get_double(&r);
+				uint64_t nb = get_packed(&r);
+				if (r.bad || nb > 4096) return 1001;
+				for (uint64_t i = 0; i < nb; i++) { int32_t v = (int32_t)get_packed(&r); if (mb.nbreak < MB_MAXBREAK) mb.brk[mb.nbreak++] = v; }
+				if (r.bad) return 1001;
+				if (holds_rights(c, mb.wid[0])) {			/* the images are windows of the client */
+					sls_menubar_set(c->id, &mb);
+					for (int i = 0; i < 4; i++) if (mb.wid[i] && holds_rights(c, mb.wid[i])) wsd_window_visible(c, mb.wid[i]);	/* the window server shows them (in "Menubar"): AppKit commits the layers of a window only when it is told the window is visible */
+				}
+			}
+			break;
+		}
+		case 17:					/* (number 17) wid and two numbers (AppKit sends 10 01 00 00 when it orders a window in, before SetWindowAlpha): the name is not read yet; accepted */
+			(void)get_packed(&r); (void)get_packed(&r); (void)get_packed(&r);
+			if (r.bad) return 1001;
+			break;
+		case 1106:					/* (macOS 26.7.2, number 106) wid and a number (AppKit: 10 01 10 0f, window 1 and 15, before SetWindowShape): the name is not read yet; accepted */
+			(void)get_packed(&r); (void)get_packed(&r);
+			if (r.bad) return 1001;
+			break;
 		case 1107: {					/* SetWindowOverlayContext: wid, context */
 			(void)get_packed(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;
@@ -250,16 +286,28 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 	return 0;
 }
 
+/* a transaction that came with a CoreAnimation commit (sls_transaction_commit_ca of the client's SkyLight puts the operations in the payload of its CAContext; the window
+ * server applies them with the commit, WS::CA::callback::CGXConnectionPayloadOperationQueue of SkyLight 26.7.2): the same stream as an inline commit */
+int sls_transaction_apply(conn *c, const uint8_t *ops, size_t n)
+{
+	if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: CA-fenced transaction: %zu bytes (pid %d)\n", n, c->pid);
+	int rc = run_stream(c, ops, n);
+	wsd_dirty = 1;
+	return rc;
+}
+
 int sls_transaction_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
 	if (h->msgh_id != SLS_MSG_TransactionCommitAsync && h->msgh_id != SLS_MSG_TransactionCommitSync) return -2;
+	if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction message %u: bits %#x size %u len %zu descriptors %u type %u ool %u inline %u\n", h->msgh_id, h->msgh_bits, h->msgh_size, len, h->msgh_size >= 0x1c ? rd32(buf, 0x18) : 0, h->msgh_size >= 0x28 ? buf[0x27] : 0, h->msgh_size >= 0x2c ? rd32(buf, 0x28) : 0, h->msgh_size >= 0x44 ? rd32(buf, 0x40) : 0);
 	if (!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size < 0x48 || h->msgh_size > 0x4048 || len < h->msgh_size || rd32(buf, 0x18) != 1) return reply_simple(c->fd, h, -304);
 	if (buf[0x27] != 1) return reply_simple(c->fd, h, -300);
 	uint32_t osz = rd32(buf, 0x28), il = rd32(buf, 0x40), P = (il + 3) & ~3u;
 	if (il > 0x4000 || h->msgh_size != P + 0x48 || len != (size_t)h->msgh_size + osz) return reply_simple(c->fd, h, -304);
 	if (rd32(buf, 0x44 + P) != osz) return reply_simple(c->fd, h, -300);
 	if ((il != 0) == (osz != 0)) return reply_simple(c->fd, h, 1001);              /* exactly one of inline / out-of-line */
+	if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction commit %u: inline %u, out of line %u (pid %d)\n", h->msgh_id, il, osz, c->pid);
 	int rc = il ? run_stream(c, buf + 0x44, il) : run_stream(c, buf + h->msgh_size, osz);
 	wsd_dirty = 1;
 	return reply_simple(c->fd, h, rc);
