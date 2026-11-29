@@ -22,4 +22,5 @@ void sls_menubar_refresh(int screen_w, int screen_h);           /* puts the bar 
 void sls_menubar_tracking(uint32_t owner, int active);          /* kSLMenuBarTrackingIsActive of the connection: a menu of its bar is open */
 uint32_t sls_menubar_window(void);                              /* the window "Menubar" (0 when there is none) */
 uint32_t sls_menubar_shown_owner(void);                         /* the connection whose bar is on the screen (0: none) */
+uint32_t sls_menubar_shown_image(void);                         /* the image window of that bar (0: none) */
 #endif

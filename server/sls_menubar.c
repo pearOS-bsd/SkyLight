@@ -30,6 +30,8 @@
 static struct mbrec { int used; uint32_t owner; uint32_t wid[4]; uint32_t flags, display, status_space, first_max_x; float revealed; int nbreak; int32_t brk[MB_MAXBREAK]; int tracking, hi; } recs[MB_MAX];
 static ws_wid mbwin;                    /* the window "Menubar" of the window server */
 static uint32_t shown_owner;            /* the connection whose bar is on the screen */
+static uint32_t shown_wid;              /* the image window it shows */
+static uint64_t shown_serial;           /* the flushes of that window when it was copied (a window drawn into a buffer, not by CoreAnimation) */
 static uint64_t last_sig;               /* what the bar showed last time (the source window and its variant): copied again when it changes */
 static int src_dirty = 1;               /* the content of an image window was painted again */
 
@@ -74,6 +76,7 @@ void sls_menubar_tracking(uint32_t owner, int active)
 }
 uint32_t sls_menubar_window(void) { return mbwin && ws_window_exists(srv, mbwin) && ws_window_on_screen(srv, mbwin) ? mbwin : 0; }
 uint32_t sls_menubar_shown_owner(void) { return sls_menubar_window() ? shown_owner : 0; }
+uint32_t sls_menubar_shown_image(void) { return sls_menubar_window() ? shown_wid : 0; }
 
 int sls_menubar_owner_has_bar(uint32_t owner)
 {
@@ -161,7 +164,11 @@ void sls_menubar_refresh(int sw, int sh)
 	if (r && ws_window_exists(srv, r->wid[0])) {
 		light = wants_light_ink(sw);
 		which = light ? 0 : 1;                                        /* the active images; the inactive ones (2, 3) are not used yet */
-		src = sls_render_backing(r->wid[which]);
+		src = sls_render_backing(r->wid[which]);                       /* AppKit of the Mac: the window's layers, painted by the window server */
+		if (!src) {                                                   /* a client that draws the window into a buffer (the AppKit of pearOS, back-wsd): its flushed pixels */
+			uint64_t ser = 0; src = ws_window_pixels(srv, r->wid[which], &ser);
+			if (ser != shown_serial) { shown_serial = ser; src_dirty = 1; }
+		}
 	}
 	if (!src || !src->px) {
 		if (mbwin && ws_window_on_screen(srv, mbwin)) { ws_order_window(srv, mbwin, WS_OUT, 0); last_sig = 0; }
@@ -182,7 +189,7 @@ void sls_menubar_refresh(int sw, int sh)
 	if (ws_window_frame(srv, mbwin, &cur) == 0 && (cur.w != sw || cur.h != 30)) { ws_set_window_frame(srv, mbwin, 0, 0, sw, 30); last_sig = 0; }
 	ws_surface *dst = ws_window_backing(srv, mbwin);
 	if (!dst || !dst->px) return;
-	shown_owner = owner;
+	shown_owner = owner; shown_wid = r->wid[which];
 	if (r->tracking) {                                                  /* the highlight follows the pointer over the titles; off the titles it stays where it was */
 		int cx, cy, c0, c1; ws_cursor_pos(srv, &cx, &cy);
 		int i = cy < 30 ? cell_at(r, cx, &c0, &c1) : -1;
