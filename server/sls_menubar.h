@@ -19,4 +19,7 @@ void sls_menubar_set(uint32_t owner, const sls_menubar *mb);   /* the bar of a c
 int sls_menubar_owner_has_bar(uint32_t owner);
 void sls_menubar_painted(uint32_t wid);                         /* the content of a client window was painted again (its render window) */
 void sls_menubar_refresh(int screen_w, int screen_h);           /* puts the bar of the active application on the screen */
+void sls_menubar_tracking(uint32_t owner, int active);          /* kSLMenuBarTrackingIsActive of the connection: a menu of its bar is open */
+uint32_t sls_menubar_window(void);                              /* the window "Menubar" (0 when there is none) */
+uint32_t sls_menubar_shown_owner(void);                         /* the connection whose bar is on the screen (0: none) */
 #endif

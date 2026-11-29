@@ -1,5 +1,6 @@
 /* Connection / session / process level routines: version, session ports, client dictionaries, debug options, appearance. */
 #include "wsd_priv.h"
+#include "sls_menubar.h"
 #include "bplist.h"
 #include "ws_buffer.h"
 #include <string.h>
@@ -53,6 +54,7 @@ static int do_set_conn_property(conn *c, const uint8_t *buf, size_t len)
 	if (osz && !d) return reply_simple(c->fd, h, 1000);
 	if (osz) memcpy(d, buf + h->msgh_size, osz);
 	cprops[slot].used = 1; cprops[slot].cid = cid; snprintf(cprops[slot].key, sizeof cprops[slot].key, "%s", key); cprops[slot].data = d; cprops[slot].len = osz;
+	if (!strcmp(key, "kSLMenuBarTrackingIsActive")) sls_menubar_tracking(cid, osz > 0);   /* AppKit sets it (the display UUID) while it tracks a menu of the bar and clears it after (seen on the Mac VM) */
 	return reply_simple(c->fd, h, 0);
 }
 
@@ -441,6 +443,20 @@ static int do_shmem(conn *c, const uint8_t *buf, size_t len)
 	wr32(r, 0x18, (uint32_t)n);
 	for (int i = 0; i < n; i++) { wr32(r, 0x1c + 12 * i, (uint32_t)i + 1); wr32(r, 0x24 + 12 * i, 0x110000u); }
 	return ws_ipc_send(c->fd, &(struct iovec){ r, size }, 1, shmem_fds + base, n);
+}
+
+/* The cursor position in the event scoreboard: SLSGetCurrentCursorLocation (decompiled) reads two floats, x and y (global, top-left origin), at the start of the first
+ * region of GetEventShmem (CGSEventScoreboardCreateFromShmemEntries maps 0x410 bytes of it read-only; the event source state follows at 0x48).  AppKit takes
+ * +[NSEvent mouseLocation] from there, and the menu bar finds the title under the pointer with it (-[NSMenuBarImpl viewAtCurrentMouseLocation]): a click on File
+ * opened the Apple menu while this stayed 0,0. */
+void sls_scoreboard_set_cursor(int x, int y)
+{
+	static uint8_t *map; static int lx = -1, ly = -1;
+	if (x == lx && y == ly && map) return;
+	if (shmem_fds[0] < 0) { int fd = ws_shm_create_anon(); if (fd < 0) return; if (ftruncate(fd, 0x110000) < 0) { close(fd); return; } shmem_fds[0] = fd; }
+	if (!map) { void *m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, shmem_fds[0], 0); if (m == MAP_FAILED) return; map = m; }
+	float v[2] = { (float)x, (float)y };
+	memcpy(map, v, sizeof v); lx = x; ly = y;
 }
 
 int sls_session_dispatch(conn *c, const uint8_t *buf, size_t len)
