@@ -39,7 +39,8 @@ void sls_tap_deliver(int cgtype, const uint8_t *rec, size_t n)
 	static int seen; int hit = 0; if (seen < 30 && cgtype != 5) { for (int i = 0; i < MAXTAPS; i++) hit += taps[i].used; fprintf(stderr, "sls_tap: event type %d, %d taps registered\n", cgtype, hit); seen++; }
 	for (int i = 0; i < MAXTAPS; i++) {
 		tap_t *t = &taps[i];
-		if (!t->used || !t->enabled || !(t->options & 1) || cgtype < 0 || cgtype > 31 || !((t->mask >> cgtype) & 1)) continue;
+		if (!t->used || !t->enabled || cgtype < 0 || cgtype > 31 || !((t->mask >> cgtype) & 1)) continue;
+		if (!(t->options & 1) && (cgtype == 10 || cgtype == 11)) continue;	/* an active tap gets key events through the filter (sls_tap_filter_key); the pointer it sees as a copy for now (the Dock's tap takes its clicks: it never got them) */
 		int s = send_tap(t, rec, n); static int sent; if (sent < 20) { fprintf(stderr, "sls_tap: type %d to tap %u: seq %d\n", cgtype, t->id, s); sent++; }
 	}
 }
