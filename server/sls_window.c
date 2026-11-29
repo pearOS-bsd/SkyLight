@@ -31,6 +31,25 @@ int sls_window_property_copy(uint32_t wid, const char *key, uint8_t *out, size_t
 	return -1;
 }
 
+/* kCGSWindowTitle of a window of the window server itself ("Menubar"): the value is a binary property list holding the string, as a client's SetWindowProperty stores it */
+void sls_window_set_title(uint32_t wid, const char *title)
+{
+	size_t n = strlen(title);
+	if (n > 14) n = 14;                                                     /* one marker byte (0x5n) is enough for the names used here */
+	uint8_t pl[8 + 1 + 14 + 1 + 32]; size_t k = 0;
+	memcpy(pl, "bplist00", 8); k = 8;
+	pl[k++] = (uint8_t)(0x50 | n); memcpy(pl + k, title, n); k += n;       /* an ASCII string object */
+	size_t table = k; pl[k++] = 8;                                          /* the offset table: object 0 at 8 */
+	memset(pl + k, 0, 32); pl[k + 6] = 1; pl[k + 7] = 1; pl[k + 15] = 1; pl[k + 31] = (uint8_t)table; k += 32;   /* trailer: offset size 1, ref size 1, 1 object, top 0, table offset */
+	int slot = -1;
+	for (int i = 0; i < MAXPROPS; i++) if (props[i].used && props[i].wid == wid && !strcmp(props[i].key, "kCGSWindowTitle")) slot = i;
+	for (int i = 0; i < MAXPROPS && slot < 0; i++) if (!props[i].used) slot = i;
+	if (slot < 0) return;
+	free(props[slot].data);
+	props[slot].data = malloc(k); if (!props[slot].data) { props[slot].used = 0; return; }
+	memcpy(props[slot].data, pl, k); props[slot].len = (uint32_t)k; props[slot].used = 1; props[slot].wid = wid; snprintf(props[slot].key, sizeof props[slot].key, "kCGSWindowTitle");
+}
+
 static void purge_dead(void)
 {
 	for (int i = 0; i < MAXPROPS; i++) if (props[i].used && !ws_window_exists(srv, props[i].wid)) { free(props[i].data); memset(&props[i], 0, sizeof props[i]); }
@@ -704,7 +723,7 @@ int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 		wr32(r, 0x18, 1); wr32(r, 0x24, 0x110000u); memcpy(r + 0x28, &WS_NDR, sizeof WS_NDR);
 		wr32(r, 0x30, ws_window_owner(srv, wid)); wr32(r, 0x34, holds_rights(c, wid) ? 0x30007u : 0); wr32(r, 0x38, 1);
 		if (holds_rights(c, wid)) {          /* (the window of the caller too: without a memory the client makes no backing store layer for it) a window of another connection that this one may change (the WindowManager: SLSSetWindowShape of macOS 26 asks for the mapping first and fails with 1000 without a memory): a page that stands for the state of the window */
-			int pfd = ws_shm_create_anon();
+			int pfd = c->mach ? wsd_window_state_shm() : ws_shm_create_anon();     /* the same state as CreateWindow gives (wsd.c) */
 			if (pfd >= 0 && ftruncate(pfd, 4096) == 0) {
 				wr32(r, 0x1c, 1);
 				int rc = ws_ipc_send(c->fd, &(struct iovec){ r, sizeof r }, 1, &pfd, 1);
@@ -1127,10 +1146,14 @@ int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 		uint32_t count = (uint32_t)osz / 4;
 		uint64_t *spaces = malloc(count * 8 + 8);
 		if (!spaces) return reply_simple(c->fd, h, 1000);
-		{ uint32_t n = 0;		/* only windows that are ordered in are on a space: the Mac answers an empty array for a window that was just created (AppKit takes that as 'not yet ordered' and goes on to order it with a transaction) */
-		  for (uint32_t i = 0; i < count; i++) if (ws_window_exists(srv, rd32(buf, 0x3c + 4 * i)) && ws_window_on_screen(srv, rd32(buf, 0x3c + 4 * i))) spaces[n++] = sls_space_of_window(rd32(buf, 0x3c + 4 * i));
+		uint32_t mask = rd32(buf, 0x34);
+		{ uint32_t n = 0;		/* a window that is ordered in is on its space.  One that is not is left out, unless the mask has 0x20000: measured on the Mac VM (research/menubar-wire/mbtrace.m) with the
+					 * menu-bar images of AppKit, which are never ordered in: masks 7 and 0x10007 give an empty array, 0x20007 and 0x30007 the current space; a window on the screen is on it with
+					 * all four.  AppKit asks with 0x30007 (SLSWindowIsOnCurrentSpace, decompiled) for -[NSWindow isOnActiveSpace], and commits the layers of a window only when it is on the active
+					 * space.  AppKit's 'not ordered yet' check after creation sees an empty array (mask without 0x20000). */
+		  for (uint32_t i = 0; i < count; i++) { uint32_t w = rd32(buf, 0x3c + 4 * i); if (ws_window_exists(srv, w) && (ws_window_on_screen(srv, w) || (mask & 0x20000))) spaces[n++] = sls_space_of_window(w); }
 		  count = n; }
-		if (getenv("WSD_TRACE") && count) { static int nt; if (nt++ < 12) fprintf(stderr, "WindowServer: CopySpacesForWindows n=%u w0=%u -> space %llu (conn %d)\n", count, rd32(buf, 0x3c), (unsigned long long)spaces[0], c->id); }
+		if (getenv("WSD_TRACE")) { static int nt; if (nt++ < 40) fprintf(stderr, "WindowServer: CopySpacesForWindows mask %#x n=%u w0=%u -> %u spaces (conn %d)\n", mask, (unsigned)(osz / 4), rd32(buf, 0x3c), count, c->id); }
 		uint8_t m[0x38]; memset(m, 0, sizeof m);
 		fill_reply_header((mach_msg_header_t *)m, h, sizeof m, 1);
 		wr32(m, 0x18, 1); m[0x24] = 1; m[0x25] = 1; m[0x27] = 1; wr32(m, 0x28, count * 8); memcpy(m + 0x2c, &WS_NDR, 8); wr32(m, 0x34, count);
