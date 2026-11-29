@@ -8,6 +8,7 @@
  * repeated OOL size after the padded inline bytes; size = pad4(inline) + 0x48. Exactly one of inline / OOL carries the stream, else 1001. */
 #include "wsd_priv.h"
 #include "sls_menubar.h"
+#include "sls_statusbar.h"
 #include "ws_region.h"
 #include <stdlib.h>
 #include <string.h>
@@ -172,8 +173,42 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 						 * the item's name (CFString: the autosave name), flags (0x490; 0x590 for the clock), a number (2; 0 for the clock), the width (a float), a number (0).  Decompiled:
 						 * PKGTransactionSystemStatusBarRegisterSortedWindow (SkyLight 26.7.2) reads packed, packed, CFString, packed, packed, float, packed, then, when the connection may manage the
 						 * status bar (CGXConnectionIsStatusBarManagementPermitted) and holds the window, SystemStatusBarRegisterWindow + a full rebuild of the status bar.  The client places its items
-						 * itself here (apps/controlcenter-cocoa); the server accepts the registration (the sorted layout of the status bar is not done by this server yet) */
-			(void)get_packed(&r); (void)get_packed(&r); skip_cfstring(&r); (void)get_packed(&r); (void)get_packed(&r); (void)get_float(&r); (void)get_packed(&r);
+						 * the server places the window (sls_statusbar.c) */
+			{
+				uint32_t wid = (uint32_t)get_packed(&r); uint64_t prio = get_packed(&r); skip_cfstring(&r);
+				uint64_t fl = get_packed(&r); (void)get_packed(&r); float width = get_float(&r); (void)get_packed(&r);
+				if (r.bad) return 1001;
+				if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: op 58 window %u rights %d\n", wid, holds_rights(c, wid) != 0);
+				if (holds_rights(c, wid)) {
+					sls_statusbar_register(wid, prio, fl, width);	/* laid out by the server, as on the Mac (sls_statusbar.c) */
+					/* the server shows the item itself (SystemStatusBarRegisterWindow, decompiled: an item without flag 0x20 appears, status_item_animate_appearance; AppKit
+					 * sends no OrderWindow for a status item) */
+					if (!(fl & 0x20) && !ws_window_on_screen(srv, wid)) { ws_order_window(srv, wid, 1, 0); wsd_window_visible(c, wid); }
+				}
+			}
+			break;
+		}
+		case 1059: {					/* (macOS 26.7.2, number 59) SystemStatusBarRegisterReplicantWindow: wid, a window (the item it replicates), CFString, 2 numbers (PKGTransaction...
+						 * decompiled: packed, packed, CFString, packed, packed); laid out like a sorted item of the same window's priority (not seen from AppKit yet) */
+			uint32_t wid = (uint32_t)get_packed(&r); (void)get_packed(&r); skip_cfstring(&r); (void)get_packed(&r); (void)get_packed(&r);
+			if (r.bad) return 1001;
+			(void)wid;
+			break;
+		}
+		case 1060: {					/* (number 60) SystemStatusBarUnregisterWindow: wid */
+			uint32_t wid = (uint32_t)get_packed(&r);
+			if (r.bad) return 1001;
+			if (holds_rights(c, wid)) sls_statusbar_unregister(wid);
+			break;
+		}
+		case 1061: {					/* (number 61) SystemStatusBarSetSelectedContentFrame: wid, 4 values (a rectangle: the item's selected content), a number; AppKit sends it for
+						 * the hosted items (10 05 00 00 00 00 10 01: window 5, an empty rectangle, 1).  The highlight of a selected item is not drawn by this server yet */
+			(void)get_packed(&r); for (int i = 0; i < 4; i++) (void)get_double(&r); (void)get_packed(&r);
+			if (r.bad) return 1001;
+			break;
+		}
+		case 1062: {					/* (number 62) SystemStatusBarSetDropPriority: wid, a value (the order in which items drop out when the bar is full) */
+			(void)get_packed(&r); (void)get_double(&r);
 			if (r.bad) return 1001;
 			break;
 		}

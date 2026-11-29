@@ -111,7 +111,7 @@ static int ca_dirty[CA_WINS];
 /* How Apple does it: every render context (CAContext) of a client has its own tree of layers, and the window server shows the tree in the window that the context was bound to
  * (SetWindowLayerContext), at the frame of that window, with its level and order.  So a window of WindowServer for each context with a root layer: the frame, level and order of the window that its
  * context is bound to; a context that is bound to none (the Dock's layers) fills the screen.  A client whose contexts have no root yet is painted as one scene on the screen. */
-#define CA_CTXS 8
+#define CA_CTXS 16		/* ControlCenter has 12 contexts: its windows, each status item and the scene it hosts in it (ca_scene.c MAXROOTS is 16 too) */
 static int ca_pend_order[CA_WINS][CA_CTXS + 1];		/* a window that waits to be ordered in until its content has something to show */
 static ws_wid ca_bwins[CA_WINS][CA_CTXS + 1];		/* the window of the client that a render window shows (0: none) */
 static ws_wid ca_cwins[CA_WINS][CA_CTXS + 1];		/* [scene][root index]; the last one: the whole scene (no roots known) */
@@ -124,6 +124,15 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	ws_rect fr = { 0, 0, sw, sh };
 	int lvl = 5;
 	ws_wid bound = ctx ? (ws_wid)wsd_layer_ctx_window(ctx) : 0;
+
+	static uint32_t was_bound[64]; static int nwb;
+	int wb = 0;
+	for (int q = 0; q < nwb; q++) if (was_bound[q] == ctx) wb = 1;
+	if (ctx && bound && !wb && nwb < 64) was_bound[nwb++] = ctx;
+	if (ctx && !bound && (wb || ca_ctx_hosted(ctx))) {	/* a context that left its window (AppKit binds a status item window to a new context when it hosts a scene in it): shown nowhere, as on the Mac;	/* the content of a CALayerHost (a hosted status item scene): the window server shows it inside the host layer only */
+		if (ca_cwins[scene][slot]) { ws_release_window(srv, ca_cwins[scene][slot]); ca_cwins[scene][slot] = 0; ca_bwins[scene][slot] = 0; }
+		return;
+	}
 
 	if (bound && ws_window_exists(srv, bound) && root >= 0) {
 		/* the window server of the Mac takes the size of a window from the root layer of its context (a window made by AppKit has an empty shape and is 1x1 here).  The position is not sent to the window server
