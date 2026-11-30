@@ -166,9 +166,12 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_set_window_level(srv, w, bound ? lvl : (lv ? atoi(lv) : 5));
 		{ ws_rect none = { 0, 0, 0, 0 }; ws_window_set_event_shape(srv, w, &none, 1); }	/* a render window only shows content: pointer events go to what is below it (the client's window when it is bound; an unbound one, a client's
 		 * whole scene or a context without its window yet, covered the screen above the applications and took every click: windows could not be moved) */
+		if (bound) ws_window_set_ordering_parent(srv, w, 1, bound);	/* the render window stays just above the client's window whenever the client orders it (Control Center orders its panel front again after the
+		 * render window exists: the panel's glass, drawn with the client's window, then covered the panel's content); out with it too */
 		if (!bound || ws_window_on_screen(srv, bound)) ws_order_window(srv, w, WS_ABOVE, bound ? bound : 0);	/* the render window of a window that AppKit never ordered in (a hidden helper: TUINSWindow 500 x 500, isVisible false on the Mac too) stays out */
 		fprintf(stderr, "WindowServer: render context %u (client %u): window %u%s (%d,%d %dx%d)\n", (unsigned)ctx, (unsigned)ca_scene_ctx(scene), (unsigned)w, bound ? " at the window of the client" : "", fr.x, fr.y, fr.w, fr.h);
 	} else if (bound) {
+		if (ca_bwins[scene][slot] != bound) ws_window_set_ordering_parent(srv, ca_cwins[scene][slot], 1, bound);
 		ca_bwins[scene][slot] = bound;
 		ws_move_window(srv, ca_cwins[scene][slot], fr.x, fr.y);
 		ws_set_window_level(srv, ca_cwins[scene][slot], lvl);
@@ -197,7 +200,8 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].nfill, (const float (*)[24])gl[q].fill, gl[q].backdrop_id, (int)ca_scene_ctx(scene)); ws_set_window_glass_group(srv, bound, q, gl[q].nel, (const int (*)[5])gl[q].el, gl[q].smooth); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
 		ca_glass_used[scene][slot] = ng;
 	}
-	else ca_paint_scene(scene, b->px, b->w, b->h, (int)b->stride);
+	if (root < 0 || (getenv("CA_SCENE_DEBUG") && !bound)) ca_paint_scene(scene, b->px, b->w, b->h, (int)b->stride);	/* only a client with no roots known is painted as one scene: this was the else of the glass block above, so every context bound to no window
+		 * (ControlCenter has six) was painted over with the whole scene of its client, every root at its own place: with Solarium on, the panel of Control Center showed on the left of the screen */
 	/* the pixels of the render window were drawn in place: its whole content changed.  The GL compositor keeps a texture per window and uploads only damaged content, so without this the screen
 	 * kept the first frame of a scene (the Dock's tiles stayed white placeholders when its icons arrived in later commits; the software compositor reads the backing directly and showed them) */
 	ws_window_damage(srv, ca_cwins[scene][slot], NULL);
