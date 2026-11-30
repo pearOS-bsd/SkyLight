@@ -143,8 +143,12 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		 * the visible frame is 0,65 1920x985: the menu bar takes 30 above, the Dock 65 below; slightly above the centre: -2.5), and it believes this frame in everything it computes (the location of a click is the
 		 * screen point minus this frame): the window server has to put the window where AppKit thinks it is */
 		ws_set_window_frame(srv, bound, (int)((sw - gw) / 2), (int)(30 + (sh - 95 - gh) / 2.0 - 2.5 + 0.5), (int)gw, (int)gh);
-			if (gh > 40) ca_pend_order[scene][slot] = 1;			/* the thin full-width windows of AppKit (the title bar: 1920x30) stay out, as on the Mac (they are not on screen there); what orders the others on the Mac is not known (no message does) */
-			fprintf(stderr, "WindowServer: window %u takes the size of its root layer: %gx%g, centred\n", (unsigned)bound, gw, gh);
+			int wl = 0; ws_window_level(srv, bound, &wl);
+			/* ordered in by its program only (SLSOrderWindow / the transaction's order operation), as on the Mac.  Until 2026-11-30 the server ordered in every such window once it had content
+			 * (1717e50, before the order operations were all decoded); that put Spotlight's window (never ordered in by its program) on the screen at the start.  Checked on the lab VM:
+			 * without it a plain AppKit window (mbapp) is still ordered in by its own message and Spotlight's stays out.  WSD_AUTO_ORDER=1 brings the old rule back for a test. */
+			if (gh > 40 && getenv("WSD_AUTO_ORDER")) ca_pend_order[scene][slot] = 1;			/* the thin full-width windows of AppKit (the title bar: 1920x30) stay out, as on the Mac (they are not on screen there) */
+			fprintf(stderr, "WindowServer: window %u (level %d, %s) takes the size of its root layer: %gx%g, centred\n", (unsigned)bound, wl, ws_window_on_screen(srv, bound) ? "on screen" : "off screen", gw, gh);
 		}
 	}
 	if (bound && ws_window_exists(srv, bound)) {
