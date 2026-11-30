@@ -193,6 +193,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (root >= 0 && getenv("WSD_CA_DEBUG")) { size_t nz = 0; for (int yy = 0; yy < b->h; yy++) for (int xx = 0; xx < b->w; xx++) if (((const uint8_t *)b->px)[yy * b->stride + xx * 4 + 3]) nz++; fprintf(stderr, "WindowServer: context %u painted into %dx%d: %zu non-transparent pixels\n", (unsigned)ctx, b->w, b->h, nz); }
 	if (root >= 0 && bound) {		/* the Liquid Glass of the context (CASDFElementLayers): the glass of the window it is bound to, drawn by the compositor under the content */
 		ca_glass gl[32]; int ng = ca_scene_glass(scene, root, b->h, gl, 32);
+		if (getenv("WSD_GLASS_RECTS")) for (int q = 0; q < ng; q++) fprintf(stderr, "WindowServer: window %u glass %d at %d,%d %dx%d radius %d (backing %dx%d)\n", (unsigned)bound, q, gl[q].x, gl[q].y, gl[q].w, gl[q].h, gl[q].radius, b->w, b->h);
 		for (int q = 0; q < 32; q++) { if (q < ng) { ws_set_window_glass_slot(srv, bound, q, (ws_rect){ gl[q].x, gl[q].y, gl[q].w, gl[q].h }, gl[q].radius, gl[q].mode); ws_set_window_glass_params(srv, bound, q, gl[q].p, gl[q].set, gl[q].src_blur, gl[q].nfill, (const float (*)[24])gl[q].fill, gl[q].backdrop_id, (int)ca_scene_ctx(scene)); ws_set_window_glass_group(srv, bound, q, gl[q].nel, (const int (*)[5])gl[q].el, gl[q].smooth); } else if (ca_glass_used[scene][slot] > q) ws_set_window_glass_slot(srv, bound, q, (ws_rect){ 0, 0, 0, 0 }, 0, 0); }
 		ca_glass_used[scene][slot] = ng;
 	}
