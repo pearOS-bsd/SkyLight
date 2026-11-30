@@ -313,6 +313,7 @@ static int do_window_query(conn *c, const uint8_t *buf, size_t len)
 /* Connection-level event / process state: SetGestureEventSubmask (30251: u64@0x20, size 0x28), CoalesceEventsInMask (30208: mask@0x20, size 0x24), SetNotifications (30119: PSN u64@0x20,
  * set@0x28, clear@0x2c, size 0x30; reply 0x28 with the new mask: old & (~clear | 0xffdb2fe1) | set & 0x24d01e; -50 when the connection is not that process), SetFrontProcess (30118: PSN u64@0x20,
  * two u32, size 0x30) and GetHeldWindowRights (30276: wid@0x20, size 0x24; reply 0x30: rights held, rights held but reserved, window class). */
+int sls_generic_reply(conn *c, const uint8_t *buf, size_t len);
 static uint32_t front_psn_hi, front_psn_lo;
 static int do_conn_state(conn *c, const uint8_t *buf, size_t len)
 {
@@ -400,6 +401,13 @@ static int do_conn_state(conn *c, const uint8_t *buf, size_t len)
 			if (o && o->registered) { front_psn_hi = o->psn_hi; front_psn_lo = o->psn_lo; ws_order_window(srv, ids[pos], WS_ABOVE, 0); break; }
 		}
 		return reply_simple(c->fd, h, 0);
+	}
+	case SLS_MSG_SetFrontProcessWithInfo: {	/* NSApp activateIgnoringOtherApps (recorded from Spotlight): one OOL descriptor (a binary plist: requestorPid, ignoreOtherApps, activationCount ...),
+		 * NDR@0x2c, words@0x34/0x38 (0 / 0x1001 or 0x2002), u32@0x3c, u32@0x40, the plist size@0x44; size 0x48.  The application becomes the active one: on the Mac the key events then go to its key window */
+		conn *t = c;	/* the program activates itself (requestorPid of the plist is the sender); the words at 0x34 / 0x38 matched another program's PSN, they are not the target */
+		front_psn_hi = t->psn_hi; front_psn_lo = t->psn_lo;
+		{ uint32_t ids[8]; int n = wsd_conn_ids_of_pid(t->cpid ? t->cpid : t->pid, ids, 8); if (n <= 0) { ids[0] = t->id; n = 1; } int r = ws_activate_owners(srv, ids, n); if (getenv("WSD_DEBUG")) fprintf(stderr, "WindowServer: activate pid %d (conn %u, %d connections): %s\n", t->cpid ? t->cpid : t->pid, t->id, n, r == 0 ? "key window set" : "its next window takes the keyboard"); }	/* the program's windows may belong to another of its connections */
+		return sls_generic_reply(c, buf, len);
 	}
 	case SLS_MSG_SetFrontProcess:
 		if (!simple_ok(h, len, 0x30)) return reply_simple(c->fd, h, -304);
