@@ -223,6 +223,15 @@ ws_surface *sls_render_backing(uint32_t wid)
 	return NULL;
 }
 
+/* the server moved a client's window itself (the status bar lays out the status items when the screen changes size): the render windows that show it go with it now, not at the next commit of
+ * its scene (they showed the items one layout late: off the screen after a resize to a smaller display) */
+void sls_render_follow(uint32_t wid)
+{
+	ws_rect r;
+	if (!wid || ws_window_frame(srv, wid, &r) != 0) return;
+	for (int i = 0; i < CA_WINS; i++) for (int j = 0; j <= CA_CTXS; j++) if (ca_bwins[i][j] == wid && ca_cwins[i][j]) { ws_move_window(srv, ca_cwins[i][j], r.x, r.y); ws_window_damage(srv, ca_cwins[i][j], NULL); }
+}
+
 /* the client's window that a render window shows: keyboard focus and events of the render window belong to it (0: not a render window of a client window) */
 ws_wid sls_render_bound_window(ws_wid rw)
 {

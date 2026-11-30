@@ -41,6 +41,10 @@ static uint64_t xxh64(const uint8_t *d, size_t n)
 
 extern const uint32_t disp_head[64], disp_rec[33], disp_tail[16];
 extern int wsd_screen_w, wsd_screen_h;
+/* the seed of the display system state: bytes 4 to 11 of the state (decompiled get_current_display_system_state: 4 bytes, then the 8-byte seed that the
+ * process caches with the state).  A process fetches the state again only when notification 124 brings a newer seed (display_notify_proc), so the window server raises it
+ * whenever the displays change (wsd.c display_changed); 13 is the value of the recorded state */
+uint64_t sls_display_seed = 13;
 static const uint8_t DISPLAY_UUID[16] = { 0x5E, 0x1D, 0x1A, 0x5B, 0x0C, 0x3E, 0x4D, 0x5B, 0x9D, 0x2A, 0x6F, 0x57, 0xA5, 0xB0, 0xC0, 0xDE };
 
 extern const uint8_t disp_mac_state[]; extern const size_t disp_mac_state_len;
@@ -67,6 +71,7 @@ size_t sls_display_state(uint8_t *out, size_t cap, int W, int H)
 	uint32_t *w = (uint32_t *)out;
 	memcpy(w, disp_head, sizeof disp_head);
 	w[4] = (uint32_t)cur; w[63] = (uint32_t)n;
+	w[1] = (uint32_t)sls_display_seed; w[2] = (uint32_t)(sls_display_seed >> 32);
 	memcpy(&w[24], DISPLAY_UUID, 16);
 	const int dpos[3] = { 32, 40, 48 };
 	for (int i = 0; i < 3; i++) { double dw = W, dh = H; memcpy(&w[dpos[i]], &dw, 8); memcpy(&w[dpos[i] + 2], &dh, 8); }

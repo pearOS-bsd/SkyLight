@@ -29,6 +29,7 @@ void sls_statusbar_unregister(uint32_t wid)
 	for (int i = 0; i < nsb; i++) if (sb[i].wid == wid) { sb[i] = sb[--nsb]; return; }
 }
 
+void sls_render_follow(uint32_t wid);
 void sls_statusbar_layout(int screen_w)
 {
 	int i, j;
@@ -43,8 +44,8 @@ void sls_statusbar_layout(int screen_w)
 	for (i = 0; i < nsb; i++) {
 		ws_rect f;
 		if (ws_window_frame(srv, sb[i].wid, &f) != 0 || f.w <= 0) continue;
-		if (!ws_window_on_screen(srv, sb[i].wid)) continue;	/* an item that is not shown takes no room */
+		if (!ws_window_on_screen(srv, sb[i].wid)) { if (getenv("WSD_TRACE")) { static uint32_t lastoff; if (lastoff != sb[i].wid) { lastoff = sb[i].wid; fprintf(stderr, "WindowServer: status bar: window %u is not on screen\n", sb[i].wid); } } continue; }	/* an item that is not shown takes no room */
 		x -= f.w;
-		if (f.x != x || f.y != 0) { ws_move_window(srv, sb[i].wid, x, 0); wsd_tell_window_moved(sb[i].wid); if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: status bar: window %u to %d\n", sb[i].wid, x); }
+		if (f.x != x || f.y != 0) { ws_move_window(srv, sb[i].wid, x, 0); sls_render_follow(sb[i].wid); wsd_tell_window_moved(sb[i].wid); if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: status bar: window %u to %d\n", sb[i].wid, x); }
 	}
 }
