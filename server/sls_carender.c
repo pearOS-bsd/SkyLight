@@ -198,6 +198,10 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ca_glass_used[scene][slot] = ng;
 	}
 	else ca_paint_scene(scene, b->px, b->w, b->h, (int)b->stride);
+	/* the pixels of the render window were drawn in place: its whole content changed.  The GL compositor keeps a texture per window and uploads only damaged content, so without this the screen
+	 * kept the first frame of a scene (the Dock's tiles stayed white placeholders when its icons arrived in later commits; the software compositor reads the backing directly and showed them) */
+	ws_window_damage(srv, ca_cwins[scene][slot], NULL);
+	if (bound && root >= 0 && ws_window_exists(srv, bound)) ws_window_damage(srv, bound, NULL);	/* and what went under its glass */
 	if (!bound && !getenv("WSD_CA_LEVEL")) {
 		/* a context that no window of the window server is bound to and that covers the whole screen without a hole is the desktop picture (the Dock draws it: "WallpaperLayer"): it goes below everything else */
 		const uint8_t *p = b->px;
