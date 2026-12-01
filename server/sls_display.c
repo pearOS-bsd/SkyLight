@@ -119,9 +119,11 @@ int sls_display_dispatch(conn *c, const uint8_t *buf, size_t len)
 	if (h->msgh_id == 30473) {	/* IsDisplayChangedSeedValid: seed@0x20, size 0x24; reply 0x28: retcode, the answer as a byte at 0x24 (decompiled SLSIsDisplayChangedSeedValid, macOS 26.7.2).
 				 * AppKit asks it in +[NSCGSDisplayConfiguration displaysWillChange] (= !valid) and ignores the window-moved events of the server while the displays
 				 * "will change" (-[NSWindow _windowMoved:]).  The displays of this server never reconfigure (the seed does not change: sls_window.c,
-				 * MoveWindowOnMatchingDisplayChangedSeed), so every seed is valid.  The recorded reply (sls_harvest.c) said 0: the status item windows never learnt their place. */
+				 * MoveWindowOnMatchingDisplayChangedSeed), so every seed a client got from the server is valid.  Seed 0 is nobody's: the Mac answers 0 to it (the recorded reply of
+				 * sls_harvest.c, checked by test_props' "zero arguments"), and answering 0 to everything left the status item windows without their place.  Stale non-zero seeds are not
+				 * told apart (the Mac does). */
 		if (!simple_ok(h, len, 0x24)) return reply_simple(c->fd, h, -304);
-		return reply_value(c->fd, h, 1);
+		return reply_value(c->fd, h, rd32(buf, 0x20) != 0);
 	}
 	if (h->msgh_id == SLS_MSG_GetRealtimeDisplayInfoShmem) {                  /* size 0x18; the reply (32107) is complex, 0x28 bytes, one port: a memory of 0x1408 bytes that CoreDisplay maps (GetLatestRealtimeDisplayInfoMemory).
 		 * Layout of a real dump (an idle display): u32 main display id twice, floats 1.0 and 2.0, zeros up to 0x1400, then XXH64 of the 0x1400 bytes.  The real server updates it with the timing of the display; ours has no
