@@ -274,6 +274,38 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			if (r.bad) return 1001;
 			break;
 		}
+		case 1065: {					/* (macOS 26.7.2, number 65) SetWindowOriginRelativeToWindow: the base window, the window to move (packed ids), dx, dy (doubles), a flag byte (the moved window takes the base as movement parent); decompiled: PKGTransactionSetWindowOriginRelativeToWindow.  Every pop-up menu window of AppKit is placed with it, and what follows in the stream (level 101, order in) was dropped while it was undecoded */
+			uint32_t base = (uint32_t)get_packed(&r), wid = (uint32_t)get_packed(&r); double dx = get_double(&r), dy = get_double(&r); int flag = get_byte(&r);
+			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction SetWindowOriginRelativeToWindow window %u base %u offset %g,%g flag %d (rights %d)\n", wid, base, dx, dy, flag, holds_rights(c, wid) != 0 && holds_rights(c, base) != 0);
+			(void)sls_set_origin_relative(c, wid, base, dx, dy, flag & 1);
+			break;
+		}
+		case 1083: case 1084: {				/* (number 83, 84) AddWindowToWindowMovementGroup, RemoveWindowFromWindowMovementGroup: the parent, the child */
+			uint32_t p = (uint32_t)get_packed(&r), ch = (uint32_t)get_packed(&r);
+			if (r.bad) return 1001;
+			if (holds_rights(c, p) && holds_rights(c, ch)) {
+				if (op == 1083) ws_window_set_movement_parent(srv, ch, p);
+				else if (ws_window_movement_parent(srv, ch) == p) ws_window_set_movement_parent(srv, ch, 0);
+			}
+			break;
+		}
+		case 1085: case 1088: case 1089: {		/* (number 85, 88, 89) ClearWindowMovementGroup, RemoveWindowFromWindowOrderingGroup, ClearWindowOrderingGroup: the window */
+			uint32_t wid = (uint32_t)get_packed(&r);
+			if (r.bad) return 1001;
+			if (holds_rights(c, wid)) {
+				if (op == 1085) ws_window_clear_movement_group(srv, wid);
+				else if (op == 1089) ws_window_clear_ordering_group(srv, wid);
+				else ws_window_set_ordering_parent(srv, wid, 0, 0);
+			}
+			break;
+		}
+		case 1087: {					/* (number 87) AddWindowToWindowOrderingGroup: the window, the relation (a signed byte: 1 above, -1 below), the parent */
+			uint32_t wid = (uint32_t)get_packed(&r); int rel = (int8_t)get_byte(&r); uint32_t par = (uint32_t)get_packed(&r);
+			if (r.bad) return 1001;
+			if (ws_window_exists(srv, wid) && ws_window_exists(srv, par) && holds_rights(c, wid) && holds_rights(c, par)) ws_window_set_ordering_parent(srv, wid, rel, par);
+			break;
+		}
 		case 1066: {					/* (macOS 26.7.2, number 66) MoveWindowOnMatchingDisplayChangedSeed: wid, x, y (the new origin of the window), the display seed */
 			uint32_t wid = (uint32_t)get_packed(&r); double x = get_double(&r), y = get_double(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;

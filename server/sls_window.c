@@ -24,6 +24,20 @@ void wsd_bind_layer_ctx(uint32_t wid, uint32_t ctx)
 }
 uint32_t wsd_layer_ctx_window(uint32_t ctx) { for (int i = 0; i < 256; i++) if (layer_ctx[i].used && layer_ctx[i].ctx == ctx) return layer_ctx[i].wid; return 0; }	/* the window that a CA context was bound to (SetWindowLayerContext), 0: none */
 
+/* SetWindowOriginRelativeToWindow: the window moves to the origin of the window REL plus (dx, dy); with the flag it also takes REL as its movement parent (it follows it when REL moves).  The message
+ * (30186) and the transaction operation (65 in the table of macOS 26.7.2: PKGTransactionSetWindowOriginRelativeToWindow -> PKGWindowSetOriginRelativeToWindow, decompiled) do the same: the bounding box of the
+ * base window's region plus the offset goes to WSWindowMove, then PKGWindowSetMovementParent when the flag is set.  AppKit places every pop-up menu window with it: the origin is taken from the window the
+ * menu belongs to, because a menu window has no position of its own on the wire (a context menu of a program that is not the active one, a menu of a pop-up button ...). */
+int sls_set_origin_relative(conn *c, uint32_t wid, uint32_t rel, double dx, double dy, int movement_parent)
+{
+	ws_rect rf;
+	if (!ws_window_exists(srv, wid) || ws_window_frame(srv, rel, &rf) || !holds_rights(c, wid) || !holds_rights(c, rel)) return 1000;
+	{ double nx = rf.x + dx, ny = rf.y + dy; if (!(nx > -1e6 && nx < 1e6)) nx = 0; if (!(ny > -1e6 && ny < 1e6)) ny = 0;      /* NaN / huge offsets are clamped, never converted blindly */
+		ws_move_window(srv, wid, (int)nx, (int)ny); }
+	if (movement_parent) ws_window_set_movement_parent(srv, wid, rel);
+	return 0;
+}
+
 /* a copy of a named window value (SetWindowProperty); the length, or -1 when the window has no such value */
 int sls_window_property_copy(uint32_t wid, const char *key, uint8_t *out, size_t cap)
 {
@@ -801,11 +815,7 @@ int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 	case SLS_MSG_SetWindowOriginRelativeToWindow: {                                /* wid@0x20, relative window@0x24, dx / dy floats @0x28/@0x2c, flag@0x30, size 0x34: the origin becomes the other window's origin plus the offset; 1000 when a window is unknown or lacks rights */
 		if (!simple_ok(h, len, 0x34)) return reply_simple(c->fd, h, -304);
 		uint32_t wid = rd32(buf, 0x20), rel = rd32(buf, 0x24); float dx, dy; memcpy(&dx, buf + 0x28, 4); memcpy(&dy, buf + 0x2c, 4);
-		ws_rect rf;
-		if (!ws_window_exists(srv, wid) || ws_window_frame(srv, rel, &rf) || !holds_rights(c, wid) || !holds_rights(c, rel)) return reply_simple(c->fd, h, 1000);
-		{ double nx = rf.x + dx, ny = rf.y + dy; if (!(nx > -1e6 && nx < 1e6)) nx = 0; if (!(ny > -1e6 && ny < 1e6)) ny = 0;      /* NaN / huge offsets are clamped, never converted blindly */
-			ws_move_window(srv, wid, (int)nx, (int)ny); }
-		return reply_simple(c->fd, h, 0);
+		return reply_simple(c->fd, h, sls_set_origin_relative(c, wid, rel, dx, dy, rd32(buf, 0x30) & 0xff));
 	}
 	case SLS_MSG_SetWindowHasKeyAppearance:                                        /* wid@0x20, flag@0x24, size 0x28: the window is drawn active (shadow, state) even when it is not the key window; applied with rights; always 0 */
 	case SLS_MSG_SetWindowHasMainAppearance: {
