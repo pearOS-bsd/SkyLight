@@ -111,11 +111,12 @@ static int ca_dirty[CA_WINS];
 /* How Apple does it: every render context (CAContext) of a client has its own tree of layers, and the window server shows the tree in the window that the context was bound to
  * (SetWindowLayerContext), at the frame of that window, with its level and order.  So a window of WindowServer for each context with a root layer: the frame, level and order of the window that its
  * context is bound to; a context that is bound to none (the Dock's layers) fills the screen.  A client whose contexts have no root yet is painted as one scene on the screen. */
-#define CA_CTXS 16		/* ControlCenter has 12 contexts: its windows, each status item and the scene it hosts in it (ca_scene.c MAXROOTS is 16 too) */
+#define CA_CTXS 96		/* ControlCenter has 12 contexts (its windows, each status item and the scene it hosts in it), the Finder one for every menu AppKit ever opened (ca_scene.c MAXROOTS is 96 too) */
 static int ca_pend_order[CA_WINS][CA_CTXS + 1];		/* a window that waits to be ordered in until its content has something to show */
 static ws_wid ca_bwins[CA_WINS][CA_CTXS + 1];		/* the window of the client that a render window shows (0: none) */
 static ws_wid ca_cwins[CA_WINS][CA_CTXS + 1];		/* [scene][root index]; the last one: the whole scene (no roots known) */
 static int ca_cw[CA_WINS][CA_CTXS + 1], ca_ch[CA_WINS][CA_CTXS + 1];
+static int ca_px[CA_WINS][CA_CTXS + 1], ca_py[CA_WINS][CA_CTXS + 1];		/* where the bound window was when its context was last painted (the content below its glass depends on it) */
 
 static int ca_glass_used[CA_WINS][CA_CTXS + 1];
 static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_t ctx, int root)
@@ -124,11 +125,12 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	ws_rect fr = { 0, 0, sw, sh };
 	int lvl = 5;
 	ws_wid bound = ctx ? (ws_wid)wsd_layer_ctx_window(ctx) : 0;
+	int dirty = root >= 0 ? ca_scene_root_take_dirty(scene, root) : 1, fresh = 0;	/* painted again only when the context committed (or its window is new): the Finder keeps the windows of all its menus, a hundred of them are not repainted for every commit */
 
-	static uint32_t was_bound[64]; static int nwb;
+	static uint32_t was_bound[256]; static int nwb;
 	int wb = 0;
 	for (int q = 0; q < nwb; q++) if (was_bound[q] == ctx) wb = 1;
-	if (ctx && bound && !wb && nwb < 64) was_bound[nwb++] = ctx;
+	if (ctx && bound && !wb && nwb < 256) was_bound[nwb++] = ctx;
 	if (ctx && !bound && (wb || ca_ctx_hosted(ctx))) {	/* a context that left its window (AppKit binds a status item window to a new context when it hosts a scene in it): shown nowhere, as on the Mac;	/* the content of a CALayerHost (a hosted status item scene): the window server shows it inside the host layer only */
 		if (ca_cwins[scene][slot]) { ws_release_window(srv, ca_cwins[scene][slot]); ca_cwins[scene][slot] = 0; ca_bwins[scene][slot] = 0; }
 		return;
@@ -161,7 +163,8 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (!ca_cwins[scene][slot]) {
 		const char *lv = getenv("WSD_CA_LEVEL");
 		ws_wid w = ws_create_window(srv, fr);
-		if (!w) return;
+		if (!w) { ca_scene_root_mark_dirty(scene, root); return; }
+		fresh = 1;
 		ca_cwins[scene][slot] = w; ca_cw[scene][slot] = fr.w; ca_ch[scene][slot] = fr.h; ca_bwins[scene][slot] = bound;
 		ws_set_window_level(srv, w, bound ? lvl : (lv ? atoi(lv) : 5));
 		{ ws_rect none = { 0, 0, 0, 0 }; ws_window_set_event_shape(srv, w, &none, 1); }	/* a render window only shows content: pointer events go to what is below it (the client's window when it is bound; an unbound one, a client's
@@ -171,12 +174,19 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		if (!bound || ws_window_on_screen(srv, bound)) ws_order_window(srv, w, WS_ABOVE, bound ? bound : 0);	/* the render window of a window that AppKit never ordered in (a hidden helper: TUINSWindow 500 x 500, isVisible false on the Mac too) stays out */
 		fprintf(stderr, "WindowServer: render context %u (client %u): window %u%s (%d,%d %dx%d)\n", (unsigned)ctx, (unsigned)ca_scene_ctx(scene), (unsigned)w, bound ? " at the window of the client" : "", fr.x, fr.y, fr.w, fr.h);
 	} else if (bound) {
-		if (ca_bwins[scene][slot] != bound) ws_window_set_ordering_parent(srv, ca_cwins[scene][slot], 1, bound);
+		if (ca_bwins[scene][slot] != bound) { ws_window_set_ordering_parent(srv, ca_cwins[scene][slot], 1, bound); fresh = 1; }
 		ca_bwins[scene][slot] = bound;
 		ws_move_window(srv, ca_cwins[scene][slot], fr.x, fr.y);
 		ws_set_window_level(srv, ca_cwins[scene][slot], lvl);
 	}
+	if (ca_px[scene][slot] != fr.x || ca_py[scene][slot] != fr.y) { ca_px[scene][slot] = fr.x; ca_py[scene][slot] = fr.y; fresh = 1; }
 	if ((b = ws_window_backing(srv, ca_cwins[scene][slot])) == NULL) return;
+	if (bound && root >= 0 && !dirty && !fresh && !ca_pend_order[scene][slot]) {		/* nothing new in this context: only the order of its render window follows the client's window */
+		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, ca_cwins[scene][slot]);
+		if (bon && !ron) ws_order_window(srv, ca_cwins[scene][slot], WS_ABOVE, bound);
+		else if (!bon && ron) ws_order_window(srv, ca_cwins[scene][slot], WS_OUT, 0);
+		return;
+	}
 	if (root >= 0 && bound) sls_menubar_painted(bound);
 	if (root >= 0) {
 		ws_surface *u = bound && !(getenv("WSD_NO_UNDER") && *getenv("WSD_NO_UNDER")) ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
@@ -244,7 +254,7 @@ static void repaint(ws_server *srv, int sw, int sh)
 	{	/* a CALayerHost shows another scene (the content of a hosted status item comes from the application's process): the scenes that host follow every change */
 		int any = 0;
 		for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) if (ca_dirty[i]) any = 1;
-		if (any) for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) if (ca_scene_hosts(i)) ca_dirty[i] = 1;
+		if (any) for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) if (ca_scene_hosts(i)) { ca_dirty[i] = 1; ca_scene_dirty_all(i); }
 	}
 	for (int i = 0; i < ca_nscenes() && i < CA_WINS; i++) {
 		int nr = ca_scene_nroots(i);
@@ -309,7 +319,7 @@ int wsd_ca_read(int fd, ws_server *srv, int sw, int sh)
 			feeding_fd = fd; stub_fd = fd;
 			if (type == 3 && len > 4) { uint32_t pid; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } memcpy(&pid, pl, 4); int si = ca_feed_key(pid, pl + 4, len - 4); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
 			else if (type == 1) { if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } int si = ca_feed(pl, len); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
-			else if (type == 5 && len >= 16) { uint32_t q[4]; memcpy(q, pl, 16); int si = ca_queue_frame((int)q[0], (int)q[1], q[2]); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; fed = 1; } }
+			else if (type == 5 && len >= 16) { uint32_t q[4]; memcpy(q, pl, 16); int si = ca_queue_frame((int)q[0], (int)q[1], q[2]); if (si >= 0 && si < CA_WINS) { ca_dirty[si] = 1; ca_scene_dirty_all(si); fed = 1; } }	/* a frame of an image queue: it is not in one context's commit, so every root of the scene is painted again */
 			else if (type == 2 && len >= 8) { uint32_t m, d; memcpy(&m, pl, 4); memcpy(&d, pl + 4, 4); ool_put((int)m, (int)d, pl + 8, len - 8); ool_pending = (int)m; }
 			p += 8 + len;
 		}
