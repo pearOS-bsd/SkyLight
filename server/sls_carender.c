@@ -292,9 +292,11 @@ ws_wid sls_render_bound_window(ws_wid rw)
 /* a window of a client was released (SLSReleaseWindow, or its client went away): the render windows that show it go with it.  Without this the render window of a released menu or panel stayed on the screen
  * above everything (it is not the client's window: no owner, and its content is still there) until the client itself went.  The context stays (it lives until CASDeleteClient: ca_context_gone) and the
  * window is made again if the context is bound to another window. */
+void sls_window_state_released(uint32_t wid);
 void sls_render_window_released(ws_wid wid)
 {
 	if (!wid) return;
+	sls_window_state_released((uint32_t)wid);		/* what sls_window.c kept for the window: properties, shape, colour profile, render context binding ... */
 	for (int i = 0; i < ncsc; i++) for (int j = -1; j < csc[i].cap; j++) {
 		cslot_t *st = slotp(i, j);
 		if (st->bwin == wid) { ws_wid w = st->cwin; st->cwin = 0; st->bwin = 0; st->cw = st->ch = 0; st->pend_order = 0; st->glass_used = 0; if (w) ws_release_window(srv, w); }

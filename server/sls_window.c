@@ -222,6 +222,22 @@ static struct { uint32_t wid; double v[6]; } wcon[MAXWC];                       
 #define MAXSR 256
 static struct { uint32_t wid, sid; float scale; } sres[MAXSR];                  /* SetSurfaceResolution: the scale per surface (unset surfaces count as 1) */
 static int surface_of(uint32_t wid, uint32_t sid) { uint32_t ids[0x400]; int n = wsd_window_surfaces(wid, ids, 0x400); if (n > 0x400) n = 0x400; for (int i = 0; i < n; i++) if (ids[i] == sid) return 1; return 0; }
+/* A window was released (SLSReleaseWindow, or its client went): everything the server kept for it goes now.  These tables are small and were cleaned only when the whole connection closed, so a program that makes
+ * windows all day (every menu, sub-menu, pop-up and panel of AppKit is one) filled them: past 256 windows a new window had no colour profile, no stored shape, no render context binding. */
+void sls_window_state_released(uint32_t wid)
+{
+	if (!wid) return;
+	for (int i = 0; i < MAXPROPS; i++) if (props[i].used && props[i].wid == wid) { free(props[i].data); memset(&props[i], 0, sizeof props[i]); }
+	for (int i = 0; i < nlayer_ctx; i++) if (layer_ctx[i].used && layer_ctx[i].wid == wid) layer_ctx[i].used = 0;
+	for (int i = 0; i < MAXSHAPES; i++) if (shapes[i].wid == wid) { free(shapes[i].r); memset(&shapes[i], 0, sizeof shapes[i]); }
+	for (int i = 0; i < MAXATTR; i++) if (attr[i].wid == wid) memset(&attr[i], 0, sizeof attr[i]);
+	for (int i = 0; i < MAXXF; i++) if (xform[i].wid == wid) memset(&xform[i], 0, sizeof xform[i]);
+	for (int i = 0; i < MAXCP; i++) if (cprof[i].wid == wid) memset(&cprof[i], 0, sizeof cprof[i]);
+	for (int i = 0; i < MAXWC; i++) if (wcon[i].wid == wid) memset(&wcon[i], 0, sizeof wcon[i]);
+	for (int i = 0; i < MAXSR; i++) if (sres[i].wid == wid) memset(&sres[i], 0, sizeof sres[i]);
+	for (int i = 0; i < 256; i++) if (win_cif[i].wid == wid) memset(&win_cif[i], 0, sizeof win_cif[i]);
+	for (int i = 0; i < 64; i++) if (mouse_enable_wid[i] == wid) { mouse_enable_wid[i] = 0; mouse_enable[i] = 0; }
+}
 int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
