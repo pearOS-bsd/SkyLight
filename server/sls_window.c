@@ -12,17 +12,31 @@
 /* window properties: name -> serialized property list bytes (kept opaque) */
 #define MAXPROPS 512
 static struct { int used; uint32_t wid; char key[130]; uint8_t *data; uint32_t len; } props[MAXPROPS];
-static struct { int used; uint32_t wid, ctx; } layer_ctx[256];
+static struct lctx { int used; uint32_t wid, ctx; } *layer_ctx; static int nlayer_ctx;		/* grows with the windows that have a render context (every menu, sub-menu and pop-up of AppKit has one): no fixed limit */
+static void purge_dead(void);
+static void layer_ctx_set(uint32_t wid, uint32_t ctx)	/* the window's entry is taken again, else a free one, else the table grows (after the entries of windows that are gone are given back) */
+{
+	int slot = -1;
+	for (int i = 0; i < nlayer_ctx; i++) if (layer_ctx[i].used && layer_ctx[i].wid == wid) slot = i;
+	for (int i = 0; i < nlayer_ctx && slot < 0; i++) if (!layer_ctx[i].used) slot = i;
+	if (slot < 0) {
+		purge_dead();
+		for (int i = 0; i < nlayer_ctx && slot < 0; i++) if (!layer_ctx[i].used) slot = i;
+	}
+	if (slot < 0) {
+		int nc = nlayer_ctx ? nlayer_ctx * 2 : 64; struct lctx *t = realloc(layer_ctx, (size_t)nc * sizeof *t);
+		if (!t) return;
+		memset(t + nlayer_ctx, 0, (size_t)(nc - nlayer_ctx) * sizeof *t); layer_ctx = t; slot = nlayer_ctx; nlayer_ctx = nc;
+	}
+	layer_ctx[slot].used = 1; layer_ctx[slot].wid = wid; layer_ctx[slot].ctx = ctx;
+}
 /* CreateWindow of macOS 26 carries the CA context id (the window made by SLSNewWindowWithOpaqueShapeAndContext): bound here, at creation; the separate SetWindowLayerContext message is not sent by that SkyLight for such windows */
 void wsd_bind_layer_ctx(uint32_t wid, uint32_t ctx)
 {
-	int slot = -1;
 	if (!wid || !ctx) return;
-	for (int i = 0; i < 256; i++) if (layer_ctx[i].used && layer_ctx[i].wid == wid) slot = i;
-	for (int i = 0; i < 256 && slot < 0; i++) if (!layer_ctx[i].used) slot = i;
-	if (slot >= 0) { layer_ctx[slot].used = 1; layer_ctx[slot].wid = wid; layer_ctx[slot].ctx = ctx; }
+	layer_ctx_set(wid, ctx);
 }
-uint32_t wsd_layer_ctx_window(uint32_t ctx) { for (int i = 0; i < 256; i++) if (layer_ctx[i].used && layer_ctx[i].ctx == ctx) return layer_ctx[i].wid; return 0; }	/* the window that a CA context was bound to (SetWindowLayerContext), 0: none */
+uint32_t wsd_layer_ctx_window(uint32_t ctx) { for (int i = 0; i < nlayer_ctx; i++) if (layer_ctx[i].used && layer_ctx[i].ctx == ctx) return layer_ctx[i].wid; return 0; }	/* the window that a CA context was bound to (SetWindowLayerContext), 0: none */
 
 /* SetWindowOriginRelativeToWindow: the window moves to the origin of the window REL plus (dx, dy); with the flag it also takes REL as its movement parent (it follows it when REL moves).  The message
  * (30186) and the transaction operation (65 in the table of macOS 26.7.2: PKGTransactionSetWindowOriginRelativeToWindow -> PKGWindowSetOriginRelativeToWindow, decompiled) do the same: the bounding box of the
@@ -67,7 +81,7 @@ void sls_window_set_title(uint32_t wid, const char *title)
 static void purge_dead(void)
 {
 	for (int i = 0; i < MAXPROPS; i++) if (props[i].used && !ws_window_exists(srv, props[i].wid)) { free(props[i].data); memset(&props[i], 0, sizeof props[i]); }
-	for (int i = 0; i < 256; i++) if (layer_ctx[i].used && !ws_window_exists(srv, layer_ctx[i].wid)) layer_ctx[i].used = 0;
+	for (int i = 0; i < nlayer_ctx; i++) if (layer_ctx[i].used && !ws_window_exists(srv, layer_ctx[i].wid)) layer_ctx[i].used = 0;
 }
 
 static int prop_name(const uint8_t *buf, size_t off, uint32_t n, char *out) { memcpy(out, buf + off, n); out[n] = 0; out[strnlen(out, n)] = 0; return 1; }
@@ -1180,10 +1194,7 @@ int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 		uint32_t wid = rd32(buf, 0x20), ctx = rd32(buf, 0x24);
 		if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: SetWindowLayerContext window %u context %u (pid %d)\n", wid, ctx, c->pid);
 		if (!holds_rights(c, wid)) return reply_simple(c->fd, h, 1002);
-		int slot = -1;
-		for (int i = 0; i < 256; i++) if (layer_ctx[i].used && layer_ctx[i].wid == wid) slot = i;
-		for (int i = 0; i < 256 && slot < 0; i++) if (!layer_ctx[i].used) slot = i;
-		if (slot >= 0) { layer_ctx[slot].used = 1; layer_ctx[slot].wid = wid; layer_ctx[slot].ctx = ctx; }
+		layer_ctx_set(wid, ctx);
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_WindowIsOrderedIn: {                                              /* byte@0x24: ordered in; 0 for a window it cannot see */
