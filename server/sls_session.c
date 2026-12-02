@@ -467,6 +467,22 @@ void sls_scoreboard_set_cursor(int x, int y)
 	memcpy(map, v, sizeof v); lx = x; ly = y;
 }
 
+/* The pointer buttons and the modifier flags in the same scoreboard: the event source state of source 0 sits at +0x48 of the first region
+ * (CGSEventScoreboardCreateFromShmemEntries: region + 0x48), and SLEventSourceButtonState(0, b) returns the byte at state + 0x194 + b, SLEventSourceFlagsState(0) the
+ * 32 bits at state + 0x188 (both decompiled from SkyLight of macOS 26.7.2).  CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b) is what CoreDrag's loop
+ * (HIServices _SampleMouseAndKeyboard) polls to see the button go up: with the bytes at 0 the loop ended a drag at the first sample, and the flags (Option = copy) were 0.
+ * buttons: bit 0 left, 1 right, 2 other (the window server's mask). */
+void sls_scoreboard_set_input(int buttons, uint32_t flags)
+{
+	static uint8_t *map; static int lb = -1; static uint32_t lf = 0xffffffffu;
+	if (buttons == lb && flags == lf && map) return;
+	if (shmem_fds[0] < 0) { int fd = ws_shm_create_anon(); if (fd < 0) return; if (ftruncate(fd, 0x110000) < 0) { close(fd); return; } shmem_fds[0] = fd; }
+	if (!map) { void *m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, shmem_fds[0], 0); if (m == MAP_FAILED) return; map = m; }
+	for (int i = 0; i < 32; i++) map[0x48 + 0x194 + i] = i < 3 ? (uint8_t)((buttons >> i) & 1) : 0;
+	memcpy(map + 0x48 + 0x188, &flags, sizeof flags);
+	lb = buttons; lf = flags;
+}
+
 int sls_session_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
