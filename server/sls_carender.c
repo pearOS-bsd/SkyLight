@@ -352,6 +352,7 @@ static int pid_gone(pid_t pid)
 #endif
 	return 0;
 }
+int wsd_pid_gone(int pid) { return pid > 0 && pid_gone((pid_t)pid); }		/* the process is gone or a zombie (WindowServer drops the connections of such clients itself: wsbridge only sees ESRCH) */
 /* a scene whose client is gone: its render windows are released, its layers and images freed, the slot of the scene stays for the next client */
 static void scene_gone(ws_server *srv_, int i)
 {
