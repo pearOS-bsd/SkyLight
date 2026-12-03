@@ -24,7 +24,7 @@ typedef struct { mach_msg_header_t h; NDR_record_t ndr; int32_t retcode; int32_t
 typedef struct { mach_msg_header_t h; NDR_record_t ndr; int32_t retcode; double x, y, w, ht; } __attribute__((packed)) sls_bounds_reply; /* 68: GetWindowFrameBounds */
 typedef struct { mach_msg_header_t h; NDR_record_t ndr; int32_t retcode; int32_t owner, rights, extra; } sls_owner_reply; /* 48: GetWindowOwner */
 typedef struct { mach_msg_header_t h; NDR_record_t ndr; uint32_t wid, unk24; int32_t x, y; uint32_t unk30, unk34; } sls_find_req; /* 56 */
-typedef struct { mach_msg_header_t h; NDR_record_t ndr; int32_t retcode; uint64_t zero; uint32_t wid, owner; } __attribute__((packed)) sls_find_reply; /* 52 */
+typedef struct { mach_msg_header_t h; NDR_record_t ndr; int32_t retcode; int32_t lx, ly; uint32_t wid, owner; } __attribute__((packed)) sls_find_reply; /* 52; lx, ly: the point in the window that was found (SLSFindWindowAndOwner's windowPoint, decompiled: two ints at 0x24, 0x28) */
 
 /* key focus and cursor visibility (decompiled __X routines):
  * ModifyKeyFocus 30136 (0x28): release flag@0x20, options@0x24 -- the connection is msgh_local_port; StealKeyFocusReturningID 30137 (0x24): options@0x20,
