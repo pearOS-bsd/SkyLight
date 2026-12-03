@@ -32,7 +32,7 @@
 #include <errno.h>
 
 #define CA_MAXC 4
-#define CA_OOLN 512
+#define CA_OOLN 8192
 static struct { int fd; uint8_t *buf; size_t n, cap; } cl[CA_MAXC];
 static int ool_pending = -1;		/* the number of the message whose out-of-line data came last: the commit that names it follows (carender-stub numbers them, WindowServer may have been restarted since) */
 static struct { int used, msg, desc; uint8_t *data; size_t size; } ool[CA_OOLN];
@@ -43,6 +43,12 @@ static uint8_t *ool_take(void *ctx, int msg, int desc, size_t *sz)
 	for (int i = 0; i < CA_OOLN; i++)
 		if (ool[i].used && ool[i].msg == msg && ool[i].desc == desc) { uint8_t *d = ool[i].data; *sz = ool[i].size; ool[i].used = 0; return d; }
 	return NULL;
+}
+/* the out-of-line data of a message that a commit has named and decoded is not wanted again: what the commit did not take (a layer it did not decode, the stream itself) went on filling the table, and
+ * after five openings of a menu the table was full and the next images of the newest messages were taken from slots that were reused (rows drawn as noise or not at all) */
+static void ool_drop(int msg)
+{
+	for (int i = 0; i < CA_OOLN; i++) if (ool[i].used && ool[i].msg == msg) { free(ool[i].data); ool[i].data = NULL; ool[i].used = 0; }
 }
 static int feeding_fd = -1;		/* the carender-stub whose commit is being decoded: the image queues it names are watched by it */
 /* the payload of a context: a transaction of the client's SkyLight that waited for this commit (the key of the scene is the client's pid) */
@@ -170,6 +176,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	int dirty = root >= 0 ? ca_scene_root_take_dirty(scene, root) : 1, fresh = 0;	/* painted again only when the context committed (or its window is new): the Finder keeps the windows of all its menus, a hundred of them are not repainted for every commit */
 
 	int wb = st->was_bound;
+	if (ctx && !bound && getenv("CA_HOST_DEBUG")) fprintf(stderr, "WindowServer: ca_show context %u unbound: hosted %d was_bound %d window %u\n", (unsigned)ctx, ca_ctx_hosted(ctx), wb, (unsigned)st->cwin);
 	if (ctx && bound) st->was_bound = 1;
 	if (ctx && !bound && (wb || ca_ctx_hosted(ctx))) {	/* a context that left its window (AppKit binds a status item window to a new context when it hosts a scene in it): shown nowhere, as on the Mac;	/* the content of a CALayerHost (a hosted status item scene): the window server shows it inside the host layer only */
 		if (st->cwin) { ws_release_window(srv, st->cwin); st->cwin = 0; st->bwin = 0; }
@@ -411,8 +418,8 @@ int wsd_ca_read(int fd, ws_server *srv, int sw, int sh)
 			if (cl[ci].n - p - 8 < len) break;
 			const uint8_t *pl = cl[ci].buf + p + 8;
 			feeding_fd = fd; stub_fd = fd;
-			if (type == 3 && len > 4) { uint32_t pid; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } memcpy(&pid, pl, 4); int si = ca_feed_key(pid, pl + 4, len - 4); if (si >= 0) { ca_mark_dirty(si); fed = 1; } }
-			else if (type == 1) { if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } int si = ca_feed(pl, len); if (si >= 0) { ca_mark_dirty(si); fed = 1; } }
+			if (type == 3 && len > 4) { uint32_t pid; int pm = ool_pending; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } memcpy(&pid, pl, 4); int si = ca_feed_key(pid, pl + 4, len - 4); if (si >= 0) { ca_mark_dirty(si); fed = 1; } if (pm >= 0) ool_drop(pm); }
+			else if (type == 1) { int pm = ool_pending; if (ool_pending >= 0) { ca_set_msg_number(ool_pending); ool_pending = -1; } int si = ca_feed(pl, len); if (si >= 0) { ca_mark_dirty(si); fed = 1; } if (pm >= 0) ool_drop(pm); }
 			else if (type == 5 && len >= 16) { uint32_t q[4]; memcpy(q, pl, 16); int si = ca_queue_frame((int)q[0], (int)q[1], q[2]); if (si >= 0) { ca_mark_dirty(si); ca_scene_dirty_all(si); fed = 1; } }	/* a frame of an image queue: it is not in one context's commit, so every root of the scene is painted again */
 			else if (type == 4 && len >= 8) { uint32_t pid, ctx; memcpy(&pid, pl, 4); memcpy(&ctx, pl + 4, 4); ca_context_gone(srv, pid, ctx); fed = 1; }		/* the client released a context: CASDeleteClient (message 0x9d0b) */
 			else if (type == 2 && len >= 8) { uint32_t m, d; memcpy(&m, pl, 4); memcpy(&d, pl + 4, 4); ool_put((int)m, (int)d, pl + 8, len - 8); ool_pending = (int)m; }
