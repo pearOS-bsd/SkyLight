@@ -465,8 +465,31 @@ void sls_scoreboard_set_cursor(int x, int y)
 	if (!map) { void *m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, shmem_fds[0], 0); if (m == MAP_FAILED) return; map = m; }
 	float v[2] = { (float)x, (float)y };
 	memcpy(map, v, sizeof v); lx = x; ly = y;
+	if (getenv("WSD_SB_LOG")) fprintf(stderr, "WindowServer: scoreboard cursor %d,%d\n", x, y);
 }
 
+/* GetEventSourceState (32039): the shared state of one event source other than the first (the HID system state is id 1).  SkyLight's CGSEventSourceCache::
+ * server_get_event_source_state_for_id (decompiled, macOS 26.7.2) sends [header, NDR, source id@0x20] and wants a complex reply of id 32139, size 0x40: two port
+ * descriptors (the memory entries of the state and of a second one that may be 0; both MOVE_SEND), the NDR record and an int at 0x3c.  The state is mapped from offset 0 for
+ * 0x3c8 bytes and has the layout of the first source's state in the scoreboard (+0x48 of the first event region): flags @0x188, source id @0x18c (the cache checks it), button
+ * bytes @0x194.., key bytes @0x1c0, and a "valid" byte @0x3c0 that must be set.  Before this the id got the error reply of the harvested table and
+ * every CGEventSourceButtonState / FlagsState / KeyState of another source than 0 (AppKit's [NSEvent pressedMouseButtons], modifierFlags) came back empty. */
+#define SRC_STATES 8
+static struct { uint32_t id; int fd[2]; uint8_t *map[2]; } src_state[SRC_STATES];
+static int src_states;
+static int g_buttons; static uint32_t g_flags;
+static void src_state_fill(int i)
+{
+	for (int k = 0; k < 2; k++) {
+		uint8_t *m = src_state[i].map[k];
+		if (!m) continue;
+		m[0x3c0] = 1; wr32(m, 0x18c, src_state[i].id);
+		if (src_state[i].id == 1) {                                    /* the HID system state follows the hardware, like the first source */
+			for (int b = 0; b < 32; b++) m[0x194 + b] = b < 3 ? (uint8_t)((g_buttons >> b) & 1) : 0;
+			wr32(m, 0x188, g_flags);
+		}
+	}
+}
 /* The pointer buttons and the modifier flags in the same scoreboard: the event source state of source 0 sits at +0x48 of the first region
  * (CGSEventScoreboardCreateFromShmemEntries: region + 0x48), and SLEventSourceButtonState(0, b) returns the byte at state + 0x194 + b, SLEventSourceFlagsState(0) the
  * 32 bits at state + 0x188 (both decompiled from SkyLight of macOS 26.7.2).  CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, b) is what CoreDrag's loop
@@ -481,6 +504,43 @@ void sls_scoreboard_set_input(int buttons, uint32_t flags)
 	for (int i = 0; i < 32; i++) map[0x48 + 0x194 + i] = i < 3 ? (uint8_t)((buttons >> i) & 1) : 0;
 	memcpy(map + 0x48 + 0x188, &flags, sizeof flags);
 	lb = buttons; lf = flags;
+	g_buttons = buttons; g_flags = flags;
+	for (int i = 0; i < src_states; i++) src_state_fill(i);
+	if (getenv("WSD_SB_LOG")) fprintf(stderr, "WindowServer: scoreboard buttons %#x flags %#x\n", buttons, flags);
+}
+
+static int src_state_get(uint32_t id)
+{
+	for (int i = 0; i < src_states; i++) if (src_state[i].id == id) return i;
+	if (src_states >= SRC_STATES) return -1;
+	int i = src_states;
+	for (int k = 0; k < 2; k++) {
+		int fd = ws_shm_create_anon();
+		if (fd < 0 || ftruncate(fd, 0x1000) < 0) { if (fd >= 0) close(fd); while (k--) { munmap(src_state[i].map[k], 0x1000); close(src_state[i].fd[k]); src_state[i].map[k] = NULL; } return -1; }
+		void *m = mmap(NULL, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		if (m == MAP_FAILED) { close(fd); while (k--) { munmap(src_state[i].map[k], 0x1000); close(src_state[i].fd[k]); src_state[i].map[k] = NULL; } return -1; }
+		src_state[i].fd[k] = fd; src_state[i].map[k] = m;
+	}
+	src_state[i].id = id; src_states++; src_state_fill(i);
+	return i;
+}
+static int do_event_source_state(conn *c, const uint8_t *buf, size_t len)
+{
+	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
+	if ((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || len != h->msgh_size || h->msgh_size != 0x24) return reply_simple(c->fd, h, -304);
+	uint32_t id = rd32(buf, 0x20);
+	if (id == 0 || id > 0xffff) return -2;                         /* the first source has no request of its own (the scoreboard holds it): the recorded error reply of the real server (harvest, id 32039 with zeros) */
+	int i = src_state_get(id);
+	if (i < 0) return reply_simple(c->fd, h, 1000);
+	uint8_t r[0x40]; memset(r, 0, sizeof r);
+	fill_reply_header((mach_msg_header_t *)r, h, sizeof r, 1);
+	wr32(r, 0x18, 2);
+	wr32(r, 0x1c, 1); wr32(r, 0x24, 0x110000u);
+	wr32(r, 0x28, 2); wr32(r, 0x30, 0x110000u);
+	memcpy(r + 0x34, &WS_NDR, sizeof WS_NDR);
+	wr32(r, 0x3c, id);
+	if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: event source state of source %u (conn %u)\n", id, c->id);
+	return ws_ipc_send(c->fd, &(struct iovec){ r, sizeof r }, 1, src_state[i].fd, 2);
 }
 
 int sls_session_dispatch(conn *c, const uint8_t *buf, size_t len)
@@ -489,6 +549,7 @@ int sls_session_dispatch(conn *c, const uint8_t *buf, size_t len)
 	{ int rc = do_system_ui_query(c, buf, len); if (rc != -2) return rc; }
 	{ int rc = do_conn_state(c, buf, len); if (rc != -2) return rc; }
 	if (h->msgh_id == 32006 || h->msgh_id == 34006) return do_shmem(c, buf, len);
+	if (h->msgh_id == SLS_MSG_GetEventSourceState) { int rc = do_event_source_state(c, buf, len); if (rc != -2) return rc; }
 	if (h->msgh_id == SLS_MSG_WindowQuery) return do_window_query(c, buf, len);
 	if (h->msgh_id == SLS_MSG_GetSymbolicHotKeyValuesAndStates) { int rc = do_symbolic_hotkeys(c, buf, len); if (rc != -2) return rc; }
 	if (h->msgh_id == SLS_MSG_CopyManagedDisplays || h->msgh_id == SLS_MSG_GetDevices) {
