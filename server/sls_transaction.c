@@ -79,16 +79,18 @@ static size_t read_cfstring(rd_t *r, char *out, size_t max)
  * the window server draws the shadow of the window shape from them (ws_window_set_shadow_props).  A property that is not in the list keeps the default. */
 static void window_shadow_props(conn *c, uint32_t wid, int n, char (*key)[96], const float *val, const int *isflt)
 {
-	float over[6]; int any = 0, off = 0;
+	float over[2][WS_SHADOW_OVER]; int any = 0, off = 0;
 
-	for (int i = 0; i < 6; i++) over[i] = -1.0f;
+	for (int i = 0; i < 2; i++) for (int k = 0; k < WS_SHADOW_OVER; k++) over[i][k] = -1.0f;
 	for (int i = 0; i < n; i++) {
 		const char *k = key[i];
-		int st = strstr(k, "Inactive") || strstr(k, "Inctive") ? 3 : strstr(k, "Active") ? 0 : -1, slot = -1;
-		if (strstr(k, "Rim") || strstr(k, "ContentAware") || !isflt[i]) continue;
-		if (strstr(k, "VerticalOffset")) slot = 2; else if (strstr(k, "Density")) slot = 1; else if (strstr(k, "Radius")) slot = 0;
+		int st = strstr(k, "Inactive") || strstr(k, "Inctive") ? 1 : strstr(k, "Active") ? 0 : -1, slot = -1;
+		if (strstr(k, "ContentAware") || strstr(k, "Style") || !isflt[i]) continue;
+		if (strstr(k, "InnerRimDensity")) slot = 4; else if (strstr(k, "RimDensity")) slot = 3;
+		else if (strstr(k, "Rim")) continue;                                     /* the rim radii: the generator's own (measured) */
+		else if (strstr(k, "VerticalOffset")) slot = 2; else if (strstr(k, "Density")) slot = 1; else if (strstr(k, "Radius")) slot = 0;
 		if (slot < 0) continue;
-		if (st < 0) { over[slot] = over[slot + 3] = val[i]; } else over[slot + st] = val[i];
+		if (st < 0) over[0][slot] = over[1][slot] = val[i]; else over[st][slot] = val[i];
 		any = 1;
 		if (slot == 1 && val[i] <= 0) off = 1;
 	}
@@ -97,7 +99,7 @@ static void window_shadow_props(conn *c, uint32_t wid, int n, char (*key)[96], c
 		for (int i = 0; i < n; i++) fprintf(stderr, " %s=%g%s", key[i], val[i], isflt[i] ? "" : "(flag)");
 		fprintf(stderr, " (rights %d)\n", holds_rights(c, wid) != 0);
 	}
-	if (holds_rights(c, wid)) ws_window_set_shadow_props(srv, wid, off ? 0 : 1, any ? over : NULL);
+	if (holds_rights(c, wid)) ws_window_set_shadow_props(srv, wid, off ? 0 : 1, any ? (const float (*)[WS_SHADOW_OVER])over : NULL);
 }
 
 /* The numbers of the operations are those of macOS 27.0 above (the table PKGTransactionOpcodeInfos of that SkyLight).  The SkyLight of macOS 26.7.2 (WSD_OPSET=26, read from its table) has the same numbers up to 54 and a few
@@ -287,10 +289,12 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			(void)get_packed(&r); (void)get_packed(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;
 			break;
-		case 1106:					/* (macOS 26.7.2, number 106) wid and a number (AppKit: 10 01 10 0f, window 1 and 15, before SetWindowShape): the name is not read yet; accepted */
-			(void)get_packed(&r); (void)get_packed(&r);
+		case 1106: {					/* (macOS 26.7.2, number 106) wid and a number (AppKit: 10 01 10 0f, window 1 and 15, before SetWindowShape): the name is not read yet; accepted */
+			uint32_t wid = (uint32_t)get_packed(&r); uint64_t v = get_packed(&r);
 			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction op 106 window %u value %llu\n", wid, (unsigned long long)v);
 			break;
+		}
 		case 1107: {					/* SetWindowOverlayContext: wid, context */
 			(void)get_packed(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;
@@ -313,12 +317,12 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 		}
 		case 1070: {					/* (macOS 26.7.2, number 70) SetWindowShadowProperties: wid, a count; each: CFString key, a kind byte (1: a float, 0: a flag byte) */
 			uint32_t wid = (uint32_t)get_packed(&r); uint64_t cnt = get_packed(&r);
-			char key[16][96]; float val[16]; int isflt[16]; int n = 0;
+			char key[32][96]; float val[32]; int isflt[32]; int n = 0;
 			for (uint64_t i = 0; i < cnt && !r.bad; i++) {
 				char kb[96]; (void)read_cfstring(&r, kb, sizeof kb);
 				uint8_t k = get_byte(&r); float f = 0;
 				if (k == 1) f = get_float(&r); else f = (float)get_byte(&r);
-				if (n < 16 && !r.bad) { memcpy(key[n], kb, sizeof kb); val[n] = f; isflt[n] = k == 1; n++; }
+				if (n < 32 && !r.bad) { memcpy(key[n], kb, sizeof kb); val[n] = f; isflt[n] = k == 1; n++; }
 			}
 			if (r.bad) return 1001;
 			window_shadow_props(c, wid, n, key, val, isflt);
@@ -378,6 +382,7 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 		case OP_SET_CORNER_RADIUS: {
 			uint32_t wid = (uint32_t)get_packed(&r); double rad = get_double(&r);
 			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction SetWindowCornerRadius window %u radius %g (rights %d)\n", wid, rad, holds_rights(c, wid) != 0);
 			if (holds_rights(c, wid)) ws_set_window_corner_radius(srv, wid, (int)rad);
 			break;
 		}
