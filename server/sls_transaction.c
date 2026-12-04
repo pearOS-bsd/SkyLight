@@ -124,6 +124,7 @@ static int op_translate(int op)
 static int run_stream(conn *c, const uint8_t *p, size_t n)
 {
 	rd_t r = { p, n, 0 };
+	if (getenv("WSD_TRACE_RAW")) { fprintf(stderr, "WindowServer: transaction stream of %zu bytes (pid %d):", n, c->pid); for (size_t q = 0; q < n && q < 700; q++) fprintf(stderr, "%s%02x", q % 4 ? "" : " ", p[q]); fprintf(stderr, "\n"); }
 	while (r.n) {
 		int op = get_byte(&r);
 		if (op == 0xff) return 0;
