@@ -57,6 +57,49 @@ static void skip_cfstring(rd_t *r)
 	{ uint64_t bytes = (uint64_t)n << (t == 1); if (n == 0 || bytes > r->n) { r->bad = 1; return; } r->p += bytes; r->n -= bytes; }
 }
 
+/* a CFString of the stream copied out as ASCII (non-ASCII characters become '?'); returns its length, 0 for none or a bad stream */
+static size_t read_cfstring(rd_t *r, char *out, size_t max)
+{
+	uint8_t t = get_byte(r);
+	uint32_t n; size_t i = 0;
+
+	out[0] = 0;
+	if (r->bad || t == 0) return 0;
+	if (t > 2 || r->n < 4) { r->bad = 1; return 0; }
+	memcpy(&n, r->p, 4); r->p += 4; r->n -= 4;
+	{ uint64_t bytes = (uint64_t)n << (t == 1); if (n == 0 || bytes > r->n) { r->bad = 1; return 0; }
+	  for (uint32_t k = 0; k < n; k++) { int ch = t == 1 ? r->p[2 * k] | (r->p[2 * k + 1] << 8) : r->p[k]; if (i + 1 < max) out[i++] = ch > 31 && ch < 127 ? (char)ch : '?'; }
+	  r->p += bytes; r->n -= bytes; }
+	out[i] = 0;
+	return i;
+}
+
+/* SetWindowShadowProperties (AppKit's NSWindow shadow, _SLSTransactionSetWindowShadowProperties): the dictionary keys are
+ * com.apple.WindowShadow<Property><Active|Inactive> (Radius, Density, VerticalOffset, the Rim ones, ContentAware ...) and the 'kCGWindowShadow*' constants of the same names without the state;
+ * the window server draws the shadow of the window shape from them (ws_window_set_shadow_props).  A property that is not in the list keeps the default. */
+static void window_shadow_props(conn *c, uint32_t wid, int n, char (*key)[96], const float *val, const int *isflt)
+{
+	float over[6]; int any = 0, off = 0;
+
+	for (int i = 0; i < 6; i++) over[i] = -1.0f;
+	for (int i = 0; i < n; i++) {
+		const char *k = key[i];
+		int st = strstr(k, "Inactive") || strstr(k, "Inctive") ? 3 : strstr(k, "Active") ? 0 : -1, slot = -1;
+		if (strstr(k, "Rim") || strstr(k, "ContentAware") || !isflt[i]) continue;
+		if (strstr(k, "VerticalOffset")) slot = 2; else if (strstr(k, "Density")) slot = 1; else if (strstr(k, "Radius")) slot = 0;
+		if (slot < 0) continue;
+		if (st < 0) { over[slot] = over[slot + 3] = val[i]; } else over[slot + st] = val[i];
+		any = 1;
+		if (slot == 1 && val[i] <= 0) off = 1;
+	}
+	if (getenv("WSD_TRACE")) {
+		fprintf(stderr, "WindowServer: transaction SetWindowShadowProperties window %u:", wid);
+		for (int i = 0; i < n; i++) fprintf(stderr, " %s=%g%s", key[i], val[i], isflt[i] ? "" : "(flag)");
+		fprintf(stderr, " (rights %d)\n", holds_rights(c, wid) != 0);
+	}
+	if (holds_rights(c, wid)) ws_window_set_shadow_props(srv, wid, off ? 0 : 1, any ? over : NULL);
+}
+
 /* The numbers of the operations are those of macOS 27.0 above (the table PKGTransactionOpcodeInfos of that SkyLight).  The SkyLight of macOS 26.7.2 (WSD_OPSET=26, read from its table) has the same numbers up to 54 and a few
  * operations fewer in between after that: the ones that are decoded here are 93 (RemoveSurface), 102 (SetWindowCornerRadius), 113 (SetWindowTags) and 129 (SetWindowContentBlurRadius); any other number above 54 stays
  * undecoded (shifted out of the way, so that it is not taken for another operation of the table of 27). */
@@ -148,14 +191,16 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			r.p += len; r.n -= len;
 			break;
 		}
-		case 1103: case 1105: {				/* (macOS 26.7.2) ClearWindowCornerRadius, ClearWindowSystemCornerRadius: wid (not used yet) */
-			(void)get_packed(&r);
+		case 1103: case 1105: {				/* (macOS 26.7.2) ClearWindowCornerRadius, ClearWindowSystemCornerRadius: wid */
+			uint32_t wid = (uint32_t)get_packed(&r);
 			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction %s window %u\n", op == 1103 ? "ClearWindowCornerRadius" : "ClearWindowSystemCornerRadius", wid);
 			break;
 		}
 		case 1104: {					/* SetWindowSystemCornerRadius: wid, radius */
-			(void)get_packed(&r); (void)get_double(&r);
+			uint32_t wid = (uint32_t)get_packed(&r); double rad = get_double(&r);
 			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction SetWindowSystemCornerRadius window %u radius %g (rights %d)\n", wid, rad, holds_rights(c, wid) != 0);
 			break;
 		}
 		case 1118: {					/* (macOS 26.7.2) SetWindowBoundsPath: wid, a path id (0: none) */
@@ -252,9 +297,11 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			break;
 		}
 		case 1072: {					/* SetWindowCornerMask: wid, data length, width, height, a number, 4 doubles, the data */
-			(void)get_packed(&r); uint64_t len = get_packed(&r); (void)get_packed(&r); (void)get_packed(&r); (void)get_packed(&r);
-			(void)get_double(&r); (void)get_double(&r); (void)get_double(&r); (void)get_double(&r);
+			uint32_t wid = (uint32_t)get_packed(&r); uint64_t len = get_packed(&r); uint64_t mw = get_packed(&r), mh = get_packed(&r), fmt = get_packed(&r);
+			double st[4]; for (int i = 0; i < 4; i++) st[i] = get_double(&r);
 			if (r.bad || len > r.n) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction SetWindowCornerMask window %u: %llux%llu format %llu stretch [%g %g %g %g] data %llu bytes (rights %d)\n", wid, (unsigned long long)mw, (unsigned long long)mh, (unsigned long long)fmt, st[0], st[1], st[2], st[3], (unsigned long long)len, holds_rights(c, wid) != 0);
+			if (holds_rights(c, wid)) ws_set_window_corner_radius(srv, wid, len && mw && mh && mw * mh == len ? ws_corner_radius_of_mask(r.p, (int)mw, (int)mh) : 0);
 			r.p += len; r.n -= len;
 			break;
 		}
@@ -265,13 +312,16 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			break;
 		}
 		case 1070: {					/* (macOS 26.7.2, number 70) SetWindowShadowProperties: wid, a count; each: CFString key, a kind byte (1: a float, 0: a flag byte) */
-			(void)get_packed(&r); uint64_t cnt = get_packed(&r);
+			uint32_t wid = (uint32_t)get_packed(&r); uint64_t cnt = get_packed(&r);
+			char key[16][96]; float val[16]; int isflt[16]; int n = 0;
 			for (uint64_t i = 0; i < cnt && !r.bad; i++) {
-				skip_cfstring(&r);
-				uint8_t k = get_byte(&r);
-				if (k == 1) (void)get_float(&r); else (void)get_byte(&r);
+				char kb[96]; (void)read_cfstring(&r, kb, sizeof kb);
+				uint8_t k = get_byte(&r); float f = 0;
+				if (k == 1) f = get_float(&r); else f = (float)get_byte(&r);
+				if (n < 16 && !r.bad) { memcpy(key[n], kb, sizeof kb); val[n] = f; isflt[n] = k == 1; n++; }
 			}
 			if (r.bad) return 1001;
+			window_shadow_props(c, wid, n, key, val, isflt);
 			break;
 		}
 		case 1065: {					/* (macOS 26.7.2, number 65) SetWindowOriginRelativeToWindow: the base window, the window to move (packed ids), dx, dy (doubles), a flag byte (the moved window takes the base as movement parent); decompiled: PKGTransactionSetWindowOriginRelativeToWindow.  Every pop-up menu window of AppKit is placed with it, and what follows in the stream (level 101, order in) was dropped while it was undecoded */

@@ -988,8 +988,7 @@ int sls_window_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (!ws_window_exists(srv, wid) || !holds_rights(c, wid)) return reply_simple(c->fd, h, 0);
 		uint64_t px = (uint64_t)mw * mh;
 		if (px >> 32 || !px || px > sz[0]) { ws_set_window_corner_radius(srv, wid, 0); return reply_simple(c->fd, h, 0); }
-		uint32_t r = 0; while (r < mw && buf[off[0] + r] < 128) r++;
-		ws_set_window_corner_radius(srv, wid, (int)(r > mw / 2 ? mw / 2 : r));
+		ws_set_window_corner_radius(srv, wid, ws_corner_radius_of_mask(buf + off[0], (int)mw, (int)mh));
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_SetWindowListFadeProperties: {                                     /* 1 OOL (window ids), count@0x34 (<= 0x400), then count u32 properties inline from 0x38 and the OOL size repeated after them: size 0x3c + 4 * count; decompiled __XSetWindowListFadeProperties (-304 bad message, -300 bad descriptor / size mismatch); applied pairwise, kept per window (read back through the window's properties) */
