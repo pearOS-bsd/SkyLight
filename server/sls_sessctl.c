@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 extern int wsd_screen_w, wsd_screen_h;
+extern void wsd_sema_signal(void);
 
 #define MAX_SESSIONS 16
 static struct { int used; uint32_t id; uint32_t lock_win, shield_win, auth_win; uint8_t *dict; uint32_t dict_len; } sess[MAX_SESSIONS] = { { 1, 256, 0, 0, 0, NULL, 0 } };
@@ -108,6 +109,7 @@ int sls_sessctl_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(buf, 0x18) != 1 || h->msgh_size != 0x28 || len < 0x28) return reply_simple(c->fd, h, -304);
 		if (buf[0x26] != 0x11 || buf[0x27] != 0) return reply_simple(c->fd, h, -300);
 		upd_reenable(c->id);
+		wsd_sema_signal();                                                     /* the updates are enabled and the held flushes are applied: the client's semaphore (the descriptor) */
 		return reply_simple(c->fd, h, 0);
 	}
 	case 30268:                                                                   /* __XPersistenceWillLaunchApps: size 0x28, seconds (double)@0x20: the persistence timeout is armed for that long; 0 */
