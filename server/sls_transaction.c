@@ -212,8 +212,10 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 		}
 		case 1071:					/* (macOS 26.7.2, number 71) wid and a byte (seen in AppKit's first CA-fenced transaction of a window, after SetWindowShadowProperties: 10 01 01): the name is not read yet; accepted */
 		case 1078: case 1079: case 1115: case 1117: {	/* (macOS 26.7.2) HasKeyAppearance, HasMainAppearance, ShouldIgnoreHDR, IsActiveOffscreen: wid, a byte */
-			(void)get_packed(&r); (void)get_byte(&r);
+			uint32_t wid = (uint32_t)get_packed(&r); int on = get_byte(&r) & 1;
 			if (r.bad) return 1001;
+			if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: transaction op %d window %u byte %d\n", op - 1000, wid, on);
+			if ((op == 1078 || op == 1079) && holds_rights(c, wid)) ws_window_set_appearance(srv, wid, op == 1078 ? 1 : 2, on);	/* the window is drawn active (its shadow) */
 			break;
 		}
 		case 1058: {					/* (macOS 26.7.2, number 58) SystemStatusBarRegisterSortedWindow: wid, priority (the sort key: ControlCenter's clock 0x7ffffff5, its icon 0x7fffffe1, Wi-Fi 1000),
