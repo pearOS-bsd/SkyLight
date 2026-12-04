@@ -9,7 +9,12 @@
 #include <time.h>
 
 #define MAXTAPS 256
-typedef struct { int used; uint32_t id, owner; int pid; uint32_t placement, options, mask; uint64_t target; uint32_t port; int enabled; } tap_t;
+#define TAP_INFL 16
+#define TAP_WINDOW 2                                       /* events sent to a tap and not yet acknowledged before pointer motion is held back */
+#define TAP_STALE 1.5                                      /* seconds: an event that is not acknowledged by then is forgotten (the tap is slow or does not acknowledge) */
+typedef struct { int used; uint32_t id, owner; int pid; uint32_t placement, options, mask; uint64_t target; uint32_t port; int enabled;
+	uint32_t infl[TAP_INFL]; double infl_t[TAP_INFL]; int ninfl; int acked_any;       /* flow control: the sequence numbers sent and not yet acknowledged */
+	uint8_t held[512]; size_t held_n; } tap_t;
 static tap_t taps[MAXTAPS];
 static uint32_t next_tap = 1;
 static float tap_timeout = 1.0f;                           /* inferred default; the setter clamps to 0..10 as the decompile does */
@@ -34,6 +39,37 @@ static int send_tap(tap_t *t, const uint8_t *rec, size_t n)                     
 	wsd_push_notification(t->owner, WSD_NOTE_TAP_DATA, b, 16 + 8 + (uint32_t)n);
 	return seq;
 }
+/* Flow control, as the real window server does it (EventTapSendDataProcessedAck): the client acknowledges every data message it has run its callback for, with the sequence number it got.
+ * A tap that is behind (the Dock's main thread waits for the compositor in every flush) used to get every pointer motion queued on its Mach port (64 messages deep); the port filled, the
+ * sends failed (MACH_SEND_TIMED_OUT) and a click was dropped or arrived a minute late behind the motion.  Now at most TAP_WINDOW events are in flight to a tap that acknowledges; pointer
+ * motion that comes while it is behind replaces the one held for it (the last position is all a tap needs, motion is coalesced as the HID event queue does), every other event (buttons,
+ * keys) is sent at once after the held motion, so no click is lost or reordered and the delay of a click is bounded by the window. */
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+static void infl_purge(tap_t *t, double now)
+{
+	int k = 0; for (int i = 0; i < t->ninfl; i++) if (t->infl_t[i] >= now - TAP_STALE) { t->infl[k] = t->infl[i]; t->infl_t[k++] = t->infl_t[i]; }
+	t->ninfl = k;
+}
+static void infl_add(tap_t *t, uint32_t seq)
+{
+	if (t->ninfl == TAP_INFL) { memmove(t->infl, t->infl + 1, (TAP_INFL - 1) * sizeof t->infl[0]); memmove(t->infl_t, t->infl_t + 1, (TAP_INFL - 1) * sizeof t->infl_t[0]); t->ninfl--; }
+	t->infl[t->ninfl] = seq; t->infl_t[t->ninfl++] = mono_s();
+}
+static void flush_held(tap_t *t)
+{
+	if (!t->held_n) return;
+	uint8_t rec[512]; size_t n = t->held_n; memcpy(rec, t->held, n); t->held_n = 0;
+	uint32_t s = send_tap(t, rec, n); if (s) infl_add(t, s);
+}
+/* an acknowledgement: everything up to the sequence is processed; the motion held back goes now */
+void sls_tap_acked(uint32_t id, uint32_t seq)
+{
+	tap_t *t = tap_find(id); if (!t) return;
+	t->acked_any = 1;
+	int k = 0; for (int i = 0; i < t->ninfl; i++) if ((int32_t)(t->infl[i] - seq) > 0) { t->infl[k] = t->infl[i]; t->infl_t[k++] = t->infl_t[i]; }
+	t->ninfl = k;
+	if (t->held_n && t->ninfl < TAP_WINDOW) flush_held(t);
+}
 void sls_tap_deliver(int cgtype, const uint8_t *rec, size_t n)
 {
 	static int seen; int hit = 0; if (seen < 30 && cgtype != 5) { for (int i = 0; i < MAXTAPS; i++) hit += taps[i].used; fprintf(stderr, "sls_tap: event type %d, %d taps registered\n", cgtype, hit); seen++; }
@@ -41,7 +77,13 @@ void sls_tap_deliver(int cgtype, const uint8_t *rec, size_t n)
 		tap_t *t = &taps[i];
 		if (!t->used || !t->enabled || cgtype < 0 || cgtype > 31 || !((t->mask >> cgtype) & 1)) continue;
 		if (!(t->options & 1) && (cgtype == 10 || cgtype == 11)) continue;	/* an active tap gets key events through the filter (sls_tap_filter_key); the pointer it sees as a copy for now (the Dock's tap takes its clicks: it never got them) */
-		int s = send_tap(t, rec, n); static int sent; if (sent < 20) { fprintf(stderr, "sls_tap: type %d to tap %u: seq %d\n", cgtype, t->id, s); sent++; }
+		int move = cgtype == 5 || cgtype == 6 || cgtype == 7;
+		if (t->acked_any) {                                                         /* a tap that acknowledges is flow controlled; one that never did is sent everything */
+			infl_purge(t, mono_s());
+			if (move && n <= sizeof t->held && t->ninfl >= TAP_WINDOW) { memcpy(t->held, rec, n); t->held_n = n; continue; }
+			if (!move) flush_held(t); else t->held_n = 0;
+		}
+		int s = send_tap(t, rec, n); if (s) infl_add(t, (uint32_t)s); static int sent; if (sent < 20) { fprintf(stderr, "sls_tap: type %d to tap %u: seq %d\n", cgtype, t->id, s); sent++; }
 	}
 }
 
@@ -103,7 +145,23 @@ void sls_tap_post_result(uint32_t tap_id, uint32_t seq, const uint8_t *data, siz
 	if (ns && pn + ns <= MAXPEND) { memmove(pend + ns, pend, (size_t)pn * sizeof *pend); memcpy(pend, surv, (size_t)ns * sizeof *pend); pn += ns; }
 	pump();
 }
-int sls_tap_poll(void)                                                               /* milliseconds until a held event times out, -1 when none is held */
+static int held_poll(void)                                                           /* motion held for a tap that stopped acknowledging goes after TAP_STALE; milliseconds until then, -1 when none */
+{
+	double now = mono_s(), best = -1;
+	for (int i = 0; i < MAXTAPS; i++) {
+		tap_t *t = &taps[i]; if (!t->used || !t->held_n) continue;
+		infl_purge(t, now); if (t->ninfl < TAP_WINDOW) { flush_held(t); continue; }
+		double due = t->infl_t[0] + TAP_STALE - now; if (best < 0 || due < best) best = due;
+	}
+	return best < 0 ? -1 : best <= 0 ? 0 : (int)(best * 1000) + 1;
+}
+static int key_poll(void);
+int sls_tap_poll(void)
+{
+	int a = held_poll(), b = key_poll();
+	return a < 0 ? b : b < 0 ? a : a < b ? a : b;
+}
+static int key_poll(void)                                                            /* milliseconds until a held event times out, -1 when none is held */
 {
 	if (pn > 0 && pend[0].sent) {
 		tap_t *t = tap_find(pend[0].tap_id);
@@ -149,6 +207,7 @@ int sls_tap_dispatch(conn *c, const uint8_t *buf, size_t len)
 	case SLS_MSG_EventTapSendDataProcessedAck: {                                     /* status@0x20, processed sequence@0x24, tap id@0x28, size 0x2c; 0 (1007-style 0x3ef for an unknown tap id; id 0 is accepted) (decompiled __XEventTapSendDataProcessedAck) */
 		if ((h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || len != 0x2c || h->msgh_size != 0x2c) return reply_simple(c->fd, h, -304);
 		uint32_t id = rd32(buf, 0x28);
+		if (id) sls_tap_acked(id, rd32(buf, 0x24));
 		if (id && !tap_find(id)) return reply_simple(c->fd, h, 0x3ef);
 		return reply_simple(c->fd, h, 0);
 	}
