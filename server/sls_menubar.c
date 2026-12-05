@@ -134,6 +134,29 @@ static void shade(ws_surface *dst, int light, double v)
 	}
 }
 
+/* The very faint shadow of the titles over the desktop picture, measured on the Mac VM (macOS 26.7.2, screencapture of the bar over uniform grey pictures of luma 40..190, light AND
+ * dark appearance: identical; fit of "black, alpha k * (the ink's alpha shifted down by dy and blurred by sigma)" to the pixels around the glyphs, least squares over 460 x 30 px):
+ * dy = 1 px (the pixel row right under a glyph is 6 levels darker than a bar of 100, the pixels beside it 1..2), sigma about 1 px, k about 0.085 of the bar's colour; the error
+ * outside the glyphs falls from 2.8 to 0.9 (mean square, levels).  Only under LIGHT ink: under dark ink the bar around the glyphs is flat (fit k < 0).  The status items of the real
+ * ControlCenter have no shadow (same measurement, right half of the bar).  Laid under what compose() drew, before shade(). */
+static void text_shadow(ws_surface *dst)
+{
+	enum { KR = 3 }; const double sigma = 1.1, k = 0.085, dy = 1.0;
+	int w = dst->w, h = dst->h; if (w <= 0 || h <= 0 || w > 8192 || h > 256) return;
+	float *a = calloc((size_t)w * h, sizeof(float)), *t = calloc((size_t)w * h, sizeof(float)); if (!a || !t) { free(a); free(t); return; }
+	float ker[2 * KR + 1], sum = 0; for (int i = -KR; i <= KR; i++) { ker[i + KR] = (float)exp(-(double)i * i / (2 * sigma * sigma)); sum += ker[i + KR]; } for (int i = 0; i < 2 * KR + 1; i++) ker[i] /= sum;
+	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) a[(size_t)y * w + x] = ((const uint8_t *)dst->px)[(size_t)y * dst->stride + (size_t)x * 4 + 3] / 255.0f;
+	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { float s = 0; for (int i = -KR; i <= KR; i++) { int xx = x + i; if (xx >= 0 && xx < w) s += ker[i + KR] * a[(size_t)y * w + xx]; } t[(size_t)y * w + x] = s; }
+	int iy = (int)dy;
+	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+		float s = 0; for (int i = -KR; i <= KR; i++) { int yy = y - iy + i; if (yy >= 0 && yy < h) s += ker[i + KR] * t[(size_t)yy * w + x]; }
+		uint8_t *d = (uint8_t *)dst->px + (size_t)y * dst->stride + (size_t)x * 4;
+		unsigned sa = (unsigned)(k * s * 255.0f + 0.5f); if (!sa) continue;
+		unsigned kk = 255 - d[3]; d[3] = (uint8_t)(d[3] + sa * kk / 255);	/* black, premultiplied: only the alpha grows */
+	}
+	free(a); free(t);
+}
+
 /* The highlight of the open menu, measured on the Mac VM (research/menubar-wire: the bar with the File, mbapp and Format menus open against the bar without): a rounded rectangle
  * from 5 px left of the title's cell to 4 px right of it (File, cell 109..151: 104..155), rows 3..26, radius 12; it lightens what is under it by about +36 at the top and +28 at
  * the bottom on every channel (the same on the red, green and blue of a blue picture: added light, not white laid over).  Drawn here as premultiplied colour with an alpha of 1,
@@ -237,6 +260,7 @@ void sls_menubar_refresh(int sw, int sh)
 	if (sig != last_sig || src_dirty) {
 		last_sig = sig; src_dirty = 0;
 		compose(dst, src, r->nbreak > 0 ? r->brk[0] : (int)r->first_max_x);
+		if (light) text_shadow(dst);
 		shade(dst, light, luma);
 		if (r->tracking && r->hi >= 0 && r->hi < r->nbreak) { int c0 = r->hi ? r->brk[r->hi - 1] : 10, c1 = r->brk[r->hi] - 1; capsule(dst, c0 - 5, c1 + 4); }
 		ws_server_invalidate(srv);
