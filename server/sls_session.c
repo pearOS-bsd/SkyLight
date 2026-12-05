@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 int sls_golden_reply(conn *c, const mach_msg_header_t *h);
 
@@ -315,6 +317,22 @@ static int do_window_query(conn *c, const uint8_t *buf, size_t len)
  * two u32, size 0x30) and GetHeldWindowRights (30276: wid@0x20, size 0x24; reply 0x30: rights held, rights held but reserved, window class). */
 int sls_generic_reply(conn *c, const uint8_t *buf, size_t len);
 static uint32_t front_psn_hi, front_psn_lo;
+/* The window server tells Launch Services which application is in front (the Mac's server calls launchservicesd, command 910 _LSSetFrontApplication, as _windowserver; every
+ * program reads the answer through GetFrontProcess / _NXIsActiveApp, and AppKit's menu tracking asks it: a menu bar click opens no menu when nobody is in front).  Here the daemon listens on
+ * a datagram socket of root (LaunchServices/launchservicesd, front_socket_start): two u32, the PSN of the application.  A missing daemon is ignored. */
+static void front_notify(uint32_t hi, uint32_t lo)
+{
+	static int fd = -2;
+	struct sockaddr_un sa;
+	uint32_t m[2] = { hi, lo };
+	const char *path = getenv("LSVD_FRONT_SOCKET") ? getenv("LSVD_FRONT_SOCKET") : "/var/run/pearos-lsd-front.sock";
+
+	if (fd == -2) { fd = socket(AF_UNIX, SOCK_DGRAM, 0); if (fd >= 0) fcntl(fd, F_SETFL, O_NONBLOCK); }
+	if (fd < 0) return;
+	memset(&sa, 0, sizeof sa); sa.sun_family = AF_UNIX; strncpy(sa.sun_path, path, sizeof sa.sun_path - 1);
+	if (sendto(fd, m, sizeof m, 0, (struct sockaddr *)&sa, sizeof sa) < 0 && getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: front application to Launch Services: not sent (%s)\n", path);
+	else if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: front application %u/%u told to Launch Services\n", hi, lo);
+}
 static int do_conn_state(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
@@ -398,21 +416,21 @@ static int do_conn_state(conn *c, const uint8_t *buf, size_t len)
 		for (int k = 0; k < n; k++) {
 			pos = pos + step; if (pos == n) pos = 0; if (pos < 0) pos = n - 1;
 			conn *o = wsd_conn_by_id(ws_window_owner(srv, ids[pos]));
-			if (o && o->registered) { front_psn_hi = o->psn_hi; front_psn_lo = o->psn_lo; ws_order_window(srv, ids[pos], WS_ABOVE, 0); break; }
+			if (o && o->registered) { front_psn_hi = o->psn_hi; front_psn_lo = o->psn_lo; front_notify(front_psn_hi, front_psn_lo); ws_order_window(srv, ids[pos], WS_ABOVE, 0); break; }
 		}
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_SetFrontProcessWithInfo: {	/* NSApp activateIgnoringOtherApps (recorded from Spotlight): one OOL descriptor (a binary plist: requestorPid, ignoreOtherApps, activationCount ...),
 		 * NDR@0x2c, words@0x34/0x38 (0 / 0x1001 or 0x2002), u32@0x3c, u32@0x40, the plist size@0x44; size 0x48.  The application becomes the active one: on the Mac the key events then go to its key window */
 		conn *t = c;	/* the program activates itself (requestorPid of the plist is the sender); the words at 0x34 / 0x38 matched another program's PSN, they are not the target */
-		front_psn_hi = t->psn_hi; front_psn_lo = t->psn_lo;
+		front_psn_hi = t->psn_hi; front_psn_lo = t->psn_lo; front_notify(front_psn_hi, front_psn_lo);
 		{ uint32_t ids[8]; int n = wsd_conn_ids_of_pid(t->cpid ? t->cpid : t->pid, ids, 8); if (n <= 0) { ids[0] = t->id; n = 1; } int r = ws_activate_owners(srv, ids, n); if (getenv("WSD_DEBUG")) fprintf(stderr, "WindowServer: activate pid %d (conn %u, %d connections): %s\n", t->cpid ? t->cpid : t->pid, t->id, n, r == 0 ? "key window set" : "its next window takes the keyboard"); }	/* the program's windows may belong to another of its connections */
 		return sls_generic_reply(c, buf, len);
 	}
 	case SLS_MSG_SetFrontProcess:
 		if (!simple_ok(h, len, 0x30)) return reply_simple(c->fd, h, -304);
 		if (!wsd_conn_by_psn(rd32(buf, 0x20), rd32(buf, 0x24))) return reply_simple(c->fd, h, -600);          /* procNotFound (recorded) */
-		front_psn_hi = rd32(buf, 0x20); front_psn_lo = rd32(buf, 0x24);
+		front_psn_hi = rd32(buf, 0x20); front_psn_lo = rd32(buf, 0x24); front_notify(front_psn_hi, front_psn_lo);
 		return reply_simple(c->fd, h, 0);
 	case SLS_MSG_GetHeldWindowRights: {
 		if (!simple_ok(h, len, 0x24)) return reply_simple(c->fd, h, -304);
