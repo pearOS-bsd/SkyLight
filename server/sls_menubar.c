@@ -106,14 +106,18 @@ static int wants_light_ink(int sw, double *luma)
 	for (int i = n - 1; i >= 0; i--) {
 		int lv; ws_rect f;
 		if (list[i] == mbwin || ws_window_level(srv, list[i], &lv) || lv >= 24 || ws_window_frame(srv, list[i], &f) || f.x > 0 || f.y > 0 || f.x + f.w < sw || f.y + f.h < 30) continue;
-		ws_surface *b = ws_window_backing(srv, list[i]);
+		/* a picture drawn by a client's layers (the Dock's WallpaperLayer) has no pixels of its own: they are in the backing of the render window that shows it (measured 2026-12-05: the
+		 * window's own backing is all zero, luma 0, so the ink was light over every picture) */
+		ws_surface *b = sls_render_backing(list[i]);
+		if (!b || !b->px) b = ws_window_backing(srv, list[i]);
 		if (!b || !b->px || b->w < sw || b->h < 30) continue;
-		double sum = 0; long cnt = 0;
+		double sum = 0; long cnt = 0, opaque = 0;
 		for (int y = -f.y; y < -f.y + 30 && y < b->h; y += 2) for (int x = -f.x; x < -f.x + sw && x < b->w; x += 4) {
 			const uint8_t *p = (const uint8_t *)b->px + (size_t)y * b->stride + (size_t)x * 4;
-			sum += 0.0722 * p[0] + 0.7152 * p[1] + 0.2126 * p[2]; cnt++;
+			sum += 0.0722 * p[0] + 0.7152 * p[1] + 0.2126 * p[2]; cnt++; if (p[3]) opaque++;
 		}
-		if (cnt) { *luma = sum / cnt; return *luma < 194; }
+		if (cnt && !opaque) continue;	/* nothing drawn yet: not the picture */
+		if (cnt) { *luma = sum / cnt; if (ws_menubar_scrim_enable(*luma < 194)) ws_window_damage(srv, list[i], NULL); return *luma < 194; }
 	}
 	const char *ap = getenv("WSD_APPEARANCE");
 	return !(ap && !strcmp(ap, "light"));
@@ -123,6 +127,9 @@ static int wants_light_ink(int sw, double *luma)
 static void shade(ws_surface *dst, int light, double v)
 {
 	if (v < 0) return;
+	/* Under the light ink the darkening of the bar IS the scrim that the compositor puts on the desktop picture (WindowServer ws_menubar_scrim, fitted to the real bar): a second shade here
+	 * darkened twice (measured 2026-12-05 over a uniform 150: 97 where the Mac has 118).  The table below is the Mac's total, kept for reference; only the dark ink's lightening is laid here. */
+	if (light) return;
 	double out = light ? shade_of(shade_light, (int)(sizeof shade_light / sizeof shade_light[0]), v) : shade_of(shade_dark, (int)(sizeof shade_dark / sizeof shade_dark[0]), v);
 	double a = light ? (v > 0 && out < v ? 1.0 - out / v : 0.0) : (v < 255 && out > v ? (out - v) / (255.0 - v) : 0.0);
 	if (a <= 0.002) return;
@@ -263,6 +270,7 @@ void sls_menubar_refresh(int sw, int sh)
 		if (light) text_shadow(dst);
 		shade(dst, light, luma);
 		if (r->tracking && r->hi >= 0 && r->hi < r->nbreak) { int c0 = r->hi ? r->brk[r->hi - 1] : 10, c1 = r->brk[r->hi] - 1; capsule(dst, c0 - 5, c1 + 4); }
+		ws_window_damage(srv, mbwin, NULL);                          /* the new pixels of the window (the GL compositor keeps a texture per window: a switch from one ink to the other showed the old bar) */
 		ws_server_invalidate(srv);
 	}
 	if (!ws_window_on_screen(srv, mbwin)) ws_order_window(srv, mbwin, WS_ABOVE, 0);
