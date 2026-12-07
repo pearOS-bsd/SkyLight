@@ -32,6 +32,21 @@ uint64_t sls_space_of_window(uint32_t wid)
 	return 1;
 }
 
+/* A space of type 4 (kCGSSpaceFullscreen) is what the window server draws as a full-screen space (server.c space_shown: while it is the active one only its own windows, the system's and, with the pointer at the top
+ * or bottom edge, the menu bar and the Dock show): the native space number of a window is the full-screen space it is a member of (0: the desktop), and the native active space is the shown full-screen space.
+ * AppKit's full screen (the Dock creates and shows the space, com.apple.dock.fullscreen; the application moves its windows into it) reaches the window server only as these Spaces requests. */
+#define SPACE_FULLSCREEN 4
+static void sp_apply_window(uint32_t wid)
+{
+	uint32_t ns = 0;
+	for (int i = 0; i < MAXMEM; i++) if (mem[i].used && mem[i].wid == wid) { int k = sp_find(mem[i].sid); if (k >= 0 && sp[k].type == SPACE_FULLSCREEN) ns = (uint32_t)mem[i].sid; }
+	ws_window_set_space(srv, wid, ns);
+}
+static void sp_apply_current(void)
+{
+	uint32_t cur = 0; for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN && sp[i].shown) cur = (uint32_t)sp[i].id;
+	ws_server_set_space(srv, cur);
+}
 static int reply_u64(conn *c, const mach_msg_header_t *h, uint64_t v)
 {
 	uint8_t r[0x2c]; memset(r, 0, sizeof r);
@@ -63,8 +78,11 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 		uint64_t id; memcpy(&id, buf + 0x20, 8);
 		int i = sp_find(id);
 		if (i < 0 || id == 1) return reply_simple(c->fd, h, 0x3e9);
+		int was_fs = sp[i].type == SPACE_FULLSCREEN;
 		free(sp[i].values); free(sp[i].shape); memset(&sp[i], 0, sizeof sp[i]);
-		for (int k = 0; k < MAXMEM; k++) if (mem[k].used && mem[k].sid == id) mem[k].used = 0;
+		uint32_t gone[MAXMEM]; int ng = 0;
+		for (int k = 0; k < MAXMEM; k++) if (mem[k].used && mem[k].sid == id) { mem[k].used = 0; gone[ng++] = mem[k].wid; }
+		if (was_fs) { for (int k = 0; k < ng; k++) sp_apply_window(gone[k]); sp_apply_current(); }
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_SpaceSetName: {                                                   /* id u64@0x20, name length@0x2c (<= 0x400), name@0x30; size pad4(n) + 0x30 */
@@ -284,7 +302,10 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 	case SLS_MSG_ManagedDisplaySetCurrentSpace: {                                  /* display UUID@0x20 (16 bytes), space id u64@0x30, size 0x38; always 0 (decompiled __XManagedDisplaySetCurrentSpace); the space of the one managed display becomes the shown one */
 		if (!simple_ok(h, len, 0x38)) return reply_simple(c->fd, h, -304);
 		uint64_t id; memcpy(&id, buf + 0x30, 8); int k = sp_find(id);
-		if (k >= 0 && !memcmp(buf + 0x20, display_uuid_bytes, 16) && sp[k].type == 0) { for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == 0) sp[i].shown = 0; sp[k].shown = 1; }
+		if (k >= 0 && !memcmp(buf + 0x20, display_uuid_bytes, 16) && sp[k].type == 0) { for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == 0) sp[i].shown = 0; sp[k].shown = 1; for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN) sp[i].shown = 0; }
+		else if (k >= 0 && !memcmp(buf + 0x20, display_uuid_bytes, 16) && sp[k].type == SPACE_FULLSCREEN) { for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN) sp[i].shown = 0; sp[k].shown = 1; }      /* the full-screen space is the current one (the desktop stays "shown" for the queries: nothing asks it) */
+		sp_apply_current();
+		if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: ManagedDisplaySetCurrentSpace %llu (type %d): native active space %u\n", (unsigned long long)id, k >= 0 ? (int)sp[k].type : -1, (unsigned)ws_server_space(srv));
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_ManagedDisplayCurrentSpaceAllowsWindow: {                         /* display UUID@0x20, wid@0x30, size 0x34; reply 0x28: flag byte@0x24 (the window belongs to the shown space); 1001 for an unknown window, 1000 for an unknown display */
@@ -376,6 +397,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (osz < 0) return reply_simple(c->fd, h, err);
 		if ((uint32_t)osz / 8 != rd32(buf, 0x34)) return reply_simple(c->fd, h, -300);
 		for (int k = 0; k < osz / 8; k++) { uint64_t id; memcpy(&id, buf + 0x38 + 8 * k, 8); int i = sp_find(id); if (i >= 0) sp[i].shown = h->msgh_id == SLS_MSG_ShowSpaces; }
+		sp_apply_current();
 		return reply_simple(c->fd, h, 0);
 	}
 	case SLS_MSG_AddWindowsToSpaces:
@@ -392,6 +414,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 			int hit = -1; for (int k = 0; k < MAXMEM; k++) if (mem[k].used && mem[k].wid == wid && mem[k].sid == sid) hit = k;
 			if (h->msgh_id == SLS_MSG_AddWindowsToSpaces) { if (hit < 0) for (int k = 0; k < MAXMEM; k++) if (!mem[k].used) { mem[k].used = 1; mem[k].wid = wid; mem[k].sid = sid; break; } }
 			else if (hit >= 0) mem[hit].used = 0;
+			sp_apply_window(wid);
 		}
 		return reply_simple(c->fd, h, 0);
 	}
@@ -421,6 +444,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 			uint32_t wid = rd32(buf + 0x40, 4 * a); if (!ws_window_exists(srv, wid)) continue;
 			for (int k = 0; k < MAXMEM; k++) if (mem[k].used && mem[k].wid == wid) mem[k].used = 0;
 			for (int k = 0; k < MAXMEM; k++) if (!mem[k].used) { mem[k].used = 1; mem[k].wid = wid; mem[k].sid = sid; break; }
+			sp_apply_window(wid);
 		}
 		return reply_simple(c->fd, h, 0);
 	}
@@ -433,6 +457,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 			uint32_t wid = rd32(buf, 0x2c + 4 * a); if (!ws_window_exists(srv, wid)) continue;
 			for (int k = 0; k < MAXMEM; k++) if (mem[k].used && mem[k].wid == wid) mem[k].used = 0;
 			for (int k = 0; k < MAXMEM; k++) if (!mem[k].used) { mem[k].used = 1; mem[k].wid = wid; mem[k].sid = sid; break; }
+			sp_apply_window(wid);
 		}
 		return reply_simple(c->fd, h, 0);
 	}
