@@ -1,6 +1,8 @@
 /* Spaces: a table of spaces (the default user space has id 1), their names and values, the windows assigned to them, and show / hide state. Layouts from the decompiled routines.
  * Not modelled: the managed displays a space is bound to, owners, shapes and tiles. */
 #include <stdio.h>
+#include <stdarg.h>
+#include <unistd.h>
 #include "wsd_priv.h"
 #include "bplist.h"
 #include "ws_region.h"
@@ -36,14 +38,25 @@ uint64_t sls_space_of_window(uint32_t wid)
  * or bottom edge, the menu bar and the Dock show): the native space number of a window is the full-screen space it is a member of (0: the desktop), and the native active space is the shown full-screen space.
  * AppKit's full screen (the Dock creates and shows the space, com.apple.dock.fullscreen; the application moves its windows into it) reaches the window server only as these Spaces requests. */
 #define SPACE_FULLSCREEN 4
+static int fs_seen;          /* a space of type 4 was created: until then the window server's own state is left alone (no write into the windows, no change of the active space), exactly as before full screen was modelled */
+/* the trace of the Spaces requests (the file /tmp/ws-space-debug switches it on; lines go to /tmp/ws-space.log): the id, the connection, the state */
+static void sp_trace(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void sp_trace(const char *fmt, ...)
+{
+	if (access("/tmp/ws-space-debug", F_OK) != 0) return;
+	FILE *f = fopen("/tmp/ws-space.log", "a"); if (!f) return;
+	va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap); fputc('\n', f); fclose(f);
+}
 static void sp_apply_window(uint32_t wid)
 {
+	if (!fs_seen) return;
 	uint32_t ns = 0;
 	for (int i = 0; i < MAXMEM; i++) if (mem[i].used && mem[i].wid == wid) { int k = sp_find(mem[i].sid); if (k >= 0 && sp[k].type == SPACE_FULLSCREEN) ns = (uint32_t)mem[i].sid; }
 	ws_window_set_space(srv, wid, ns);
 }
 static void sp_apply_current(void)
 {
+	if (!fs_seen) return;
 	uint32_t cur = 0; for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN && sp[i].shown) cur = (uint32_t)sp[i].id;
 	ws_server_set_space(srv, cur);
 }
@@ -60,6 +73,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
 	int err, osz;
+	if (h->msgh_id >= 30300 && h->msgh_id < 30500) sp_trace("space request %d from conn %u (len %zu) fs_seen %d active %u", h->msgh_id, (unsigned)c->id, len, fs_seen, (unsigned)ws_server_space(srv));
 	switch (h->msgh_id) {
 	case SLS_MSG_SpaceCreate: {                                                    /* OOL plist (options), type@0x34, size repeated@0x38; size 0x3c. Reply 0x2c: retcode, the new space id (u64) at 0x24 */
 		sp_init();
@@ -69,6 +83,8 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 		for (int i = 0; i < MAXSP; i++) if (!sp[i].used) {
 			memset(&sp[i], 0, sizeof sp[i]);
 			sp[i].used = 1; sp[i].creator = c->id; sp[i].id = next_space++; sp[i].type = rd32(buf, 0x34); sp[i].alpha = 1.0f;
+			if (sp[i].type == SPACE_FULLSCREEN) fs_seen = 1;
+			sp_trace("space %llu created: type %u by conn %u", (unsigned long long)sp[i].id, (unsigned)sp[i].type, (unsigned)c->id);
 			return reply_u64(c, h, sp[i].id);
 		}
 		return reply_simple(c->fd, h, 1000);
