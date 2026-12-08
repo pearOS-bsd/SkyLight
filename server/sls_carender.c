@@ -168,7 +168,7 @@ static void ca_mark_dirty(int scene) { cscene_t *c = cscene(scene); if (c) c->di
 static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_t ctx, int root)
 {
 	cslot_t *st = cslot(scene, slot);
-	if (!st) return;
+	if (!st) { if (getenv("WSD_CA_SHOW")) fprintf(stderr, "WindowServer: ca_show scene %d slot %d: no slot (the table did not grow)\n", scene, slot); return; }
 	ws_surface *b;
 	ws_rect fr = { 0, 0, sw, sh };
 	int lvl = 5;
@@ -176,6 +176,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	int dirty = root >= 0 ? ca_scene_root_take_dirty(scene, root) : 1, fresh = 0;	/* painted again only when the context committed (or its window is new): the Finder keeps the windows of all its menus, a hundred of them are not repainted for every commit */
 
 	int wb = st->was_bound;
+	if (getenv("WSD_CA_SHOW") && ctx >= 100) { static int nt; if (nt++ < 600) fprintf(stderr, "WindowServer: ca_show scene %d slot %d context %u: bound %u dirty %d cwin %u root %d\n", scene, slot, (unsigned)ctx, (unsigned)bound, dirty, (unsigned)st->cwin, root); }
 	if (ctx && !bound && getenv("CA_HOST_DEBUG")) fprintf(stderr, "WindowServer: ca_show context %u unbound: hosted %d was_bound %d window %u\n", (unsigned)ctx, ca_ctx_hosted(ctx), wb, (unsigned)st->cwin);
 	if (ctx && bound) st->was_bound = 1;
 	if (ctx && !bound && (wb || ca_ctx_hosted(ctx))) {	/* a context that left its window (AppKit binds a status item window to a new context when it hosts a scene in it): shown nowhere, as on the Mac;	/* the content of a CALayerHost (a hosted status item scene): the window server shows it inside the host layer only */
@@ -210,7 +211,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (!st->cwin) {
 		const char *lv = getenv("WSD_CA_LEVEL");
 		ws_wid w = ws_create_window(srv, fr);
-		if (!w) { ca_scene_root_mark_dirty(scene, root); return; }
+		if (!w) { if (getenv("WSD_CA_SHOW")) fprintf(stderr, "WindowServer: ca_show context %u: ws_create_window %dx%d failed\n", (unsigned)ctx, fr.w, fr.h); ca_scene_root_mark_dirty(scene, root); return; }
 		fresh = 1;
 		st->cwin = w; st->cw = fr.w; st->ch = fr.h; st->bwin = bound;
 		ws_set_window_level(srv, w, bound ? lvl : (lv ? atoi(lv) : 5));
@@ -227,7 +228,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_set_window_level(srv, st->cwin, lvl);
 	}
 	if (st->px != fr.x || st->py != fr.y) { st->px = fr.x; st->py = fr.y; fresh = 1; }
-	if ((b = ws_window_backing(srv, st->cwin)) == NULL) return;
+	if ((b = ws_window_backing(srv, st->cwin)) == NULL) { if (getenv("WSD_CA_SHOW")) fprintf(stderr, "WindowServer: ca_show context %u: the render window %u has no backing\n", (unsigned)ctx, (unsigned)st->cwin); return; }
 	if (bound && root >= 0 && !dirty && !fresh && !st->pend_order) {		/* nothing new in this context: only the order of its render window follows the client's window */
 		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, st->cwin);
 		if (bon && !ron) ws_order_window(srv, st->cwin, WS_ABOVE, bound);
