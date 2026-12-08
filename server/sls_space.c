@@ -69,11 +69,17 @@ static int reply_u64(conn *c, const mach_msg_header_t *h, uint64_t v)
 	return ws_ipc_send(c->fd, &(struct iovec){ r, sizeof r }, 1, NULL, 0);
 }
 
+static int space_dispatch(conn *c, const uint8_t *buf, size_t len);
 int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
+{
+	int rc = space_dispatch(c, buf, len);
+	if (rc != -2) sp_trace("space request %d from conn %u (len %zu) -> %d, fs_seen %d, active space %u", ((const mach_msg_header_t *)buf)->msgh_id, (unsigned)c->id, len, rc, fs_seen, (unsigned)ws_server_space(srv));        /* only the requests this file answers (the other families pass through here too) */
+	return rc;
+}
+static int space_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
 	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
 	int err, osz;
-	if (h->msgh_id >= 30300 && h->msgh_id < 30500) sp_trace("space request %d from conn %u (len %zu) fs_seen %d active %u", h->msgh_id, (unsigned)c->id, len, fs_seen, (unsigned)ws_server_space(srv));
 	switch (h->msgh_id) {
 	case SLS_MSG_SpaceCreate: {                                                    /* OOL plist (options), type@0x34, size repeated@0x38; size 0x3c. Reply 0x2c: retcode, the new space id (u64) at 0x24 */
 		sp_init();
@@ -319,7 +325,7 @@ int sls_space_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (!simple_ok(h, len, 0x38)) return reply_simple(c->fd, h, -304);
 		uint64_t id; memcpy(&id, buf + 0x30, 8); int k = sp_find(id);
 		if (k >= 0 && !memcmp(buf + 0x20, display_uuid_bytes, 16) && sp[k].type == 0) { for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == 0) sp[i].shown = 0; sp[k].shown = 1; for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN) sp[i].shown = 0; }
-		else if (k >= 0 && !memcmp(buf + 0x20, display_uuid_bytes, 16) && sp[k].type == SPACE_FULLSCREEN) { for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN) sp[i].shown = 0; sp[k].shown = 1; }      /* the full-screen space is the current one (the desktop stays "shown" for the queries: nothing asks it) */
+		else if (k >= 0 && sp[k].type == SPACE_FULLSCREEN) {            /* any display identifier: there is one managed display, and the one AppKit sends ([NSScreen _UUIDString], 5E1D1A5B-... on the GPU VM) is not the stand-in of the recorded server */ for (int i = 0; i < MAXSP; i++) if (sp[i].used && sp[i].type == SPACE_FULLSCREEN) sp[i].shown = 0; sp[k].shown = 1; }      /* the full-screen space is the current one (the desktop stays "shown" for the queries: nothing asks it) */
 		sp_apply_current();
 		if (getenv("WSD_TRACE")) fprintf(stderr, "WindowServer: ManagedDisplaySetCurrentSpace %llu (type %d): native active space %u\n", (unsigned long long)id, k >= 0 ? (int)sp[k].type : -1, (unsigned)ws_server_space(srv));
 		return reply_simple(c->fd, h, 0);
