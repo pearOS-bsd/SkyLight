@@ -217,12 +217,13 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_set_window_level(srv, w, bound ? lvl : (lv ? atoi(lv) : 5));
 		{ ws_rect none = { 0, 0, 0, 0 }; ws_window_set_event_shape(srv, w, &none, 1); }	/* a render window only shows content: pointer events go to what is below it (the client's window when it is bound; an unbound one, a client's
 		 * whole scene or a context without its window yet, covered the screen above the applications and took every click: windows could not be moved) */
+		if (bound) ws_window_set_alpha_parent(srv, w, bound);	/* it is drawn with the alpha of the client's window: AppKit hides a window by the alpha of that window (docs/development/FINDER-PIXEL-DIFF.md, ghost) */
 		if (bound) ws_window_set_ordering_parent(srv, w, 1, bound);	/* the render window stays just above the client's window whenever the client orders it (Control Center orders its panel front again after the
 		 * render window exists: the panel's glass, drawn with the client's window, then covered the panel's content); out with it too */
 		if (!bound || ws_window_on_screen(srv, bound)) ws_order_window(srv, w, WS_ABOVE, bound ? bound : 0);	/* the render window of a window that AppKit never ordered in (a hidden helper: TUINSWindow 500 x 500, isVisible false on the Mac too) stays out */
 		fprintf(stderr, "WindowServer: render context %u (client %u): window %u%s (%d,%d %dx%d)\n", (unsigned)ctx, (unsigned)ca_scene_ctx(scene), (unsigned)w, bound ? " at the window of the client" : "", fr.x, fr.y, fr.w, fr.h);
 	} else if (bound) {
-		if (st->bwin != bound) { ws_window_set_ordering_parent(srv, st->cwin, 1, bound); fresh = 1; }
+		if (st->bwin != bound) { ws_window_set_ordering_parent(srv, st->cwin, 1, bound); ws_window_set_alpha_parent(srv, st->cwin, bound); fresh = 1; }
 		st->bwin = bound;
 		ws_move_window(srv, st->cwin, fr.x, fr.y);
 		ws_set_window_level(srv, st->cwin, lvl);
