@@ -288,6 +288,10 @@ static int run_stream(conn *c, const uint8_t *p, size_t n)
 			}
 			break;
 		}
+		case 1112:					/* (macOS 26.7.2, number 112) EnsureSpaceSwitchToActiveProcess: no arguments (PKGTransactionEnsureSpaceSwitchToActiveProcess reads nothing from the
+								 * stream: it asks the server to show the active process's space).  AppKit puts it in front of an order-front: undecoded it ended the stream and the window was never
+								 * shown.  Nothing to switch here yet */
+			break;
 		case 17:					/* (number 17) wid and two numbers (AppKit sends 10 01 00 00 when it orders a window in, before SetWindowAlpha): the name is not read yet; accepted */
 			(void)get_packed(&r); (void)get_packed(&r); (void)get_packed(&r);
 			if (r.bad) return 1001;
