@@ -7,6 +7,8 @@
  * ScreenLockWindow 0x28 (session@0x20, window@0x24); SleepWindows 0x2c (session@0x20, shield@0x24, auth@0x28); Cube 0x24 (byte@0x20); ClientDictionary complex 1, size 0x44, byte@0x27 = 1,
  * size@0x28 = @0x40, session@0x34, the bytes after the header. */
 #include "wsd_priv.h"
+#include "bplist.h"
+#include <pwd.h>
 #include "sls_menubar.h"
 #include <stdlib.h>
 #include <string.h>
@@ -90,6 +92,21 @@ int sls_updates_hold(uint32_t owner, uint32_t wid, const ws_rect *r)           /
 		}
 	}
 	return 1;
+}
+
+/* The dictionary of CGSessionCopyCurrentDictionary() when no client has set one (29015): the keys a logged-in session of macOS 26.7.2 has that this server knows (the Mac's: CGSSessionUniqueSessionUUID, the audit
+ * and group ids, the safe boot flags, the long user name and kSCSecuritySessionID too).  Without kCGSessionLoginDoneKey the Mac's frameworks take the session for the login window's: OSDManager then
+ * sends the volume display to com.apple.OSDUIHelper instead of ControlCenter.  serialized as a binary property list. */
+static size_t session_dict(uid_t uid, uint8_t **out)
+{
+	int on_console, login_done;
+	wsd_session_state(&uid, &on_console, &login_done);
+	struct passwd *pw = getpwuid(uid);
+	bp_node k[4] = { { .kind = BP_STR, .s = "kCGSSessionOnConsoleKey" }, { .kind = BP_STR, .s = "kCGSessionLoginDoneKey" }, { .kind = BP_STR, .s = "kCGSSessionUserIDKey" }, { .kind = BP_STR, .s = "kCGSSessionUserNameKey" } };
+	bp_node v[4] = { { .kind = BP_BOOL, .i = (uint64_t)on_console }, { .kind = BP_BOOL, .i = (uint64_t)login_done }, { .kind = BP_INT, .i = uid }, { .kind = BP_STR, .s = pw ? pw->pw_name : "" } };
+	bp_node *keys[4] = { &k[0], &k[1], &k[2], &k[3] }, *kids[4] = { &v[0], &v[1], &v[2], &v[3] };
+	bp_node dict = { .kind = BP_DICT, .keys = keys, .kids = kids, .n = 4 };
+	return bp_serialize(&dict, out);
 }
 
 int sls_sessctl_dispatch(conn *c, const uint8_t *buf, size_t len)
@@ -264,6 +281,18 @@ int sls_sessctl_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (!simple_ok(h, len, 0x24)) return reply_simple(c->fd, h, -304);
 		cube_animation = buf[0x20] != 0;
 		return reply_simple(c->fd, h, 0);
+	case 29016: {                                                                  /* __XCopySessionClientDictionary (what SLSCopySessionPropertiesTemporaryBridge sends): size 0x2c; reply complex 0x38 with the serialized dictionary out of line */
+		if (!simple_ok(h, len, 0x2c)) return reply_simple(c->fd, h, -304);
+		int i = sidx(console_session); uint8_t *own = NULL; const uint8_t *d = i < 0 ? NULL : sess[i].dict; size_t n = i < 0 ? 0 : sess[i].dict_len;
+		if (!d) { n = session_dict(c->uid, &own); d = own; }
+		uint8_t m[0x38]; memset(m, 0, sizeof m);
+		fill_reply_header((mach_msg_header_t *)m, h, sizeof m, 1);
+		wr32(m, 0x18, 1); m[0x24] = 1; m[0x25] = 1; m[0x27] = 1; wr32(m, 0x28, (uint32_t)n); memcpy(m + 0x2c, &WS_NDR, 8); wr32(m, 0x34, (uint32_t)n);
+		struct iovec iov[2] = { { m, sizeof m }, { (void *)d, n } };
+		int r = ws_ipc_send(c->fd, iov, 2, NULL, 0);
+		free(own);
+		return r;
+	}
 	case 29015: {
 		if (!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size < 0x44 || len < 0x44 || rd32(buf, 0x18) != 1) return reply_simple(c->fd, h, -304);
 		uint32_t n = rd32(buf, 0x28);
