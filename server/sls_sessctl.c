@@ -94,6 +94,16 @@ int sls_updates_hold(uint32_t owner, uint32_t wid, const ws_rect *r)           /
 	return 1;
 }
 
+/* An audit session the kernel assigned (ASSIGNED_ASID_MIN = PID_MAX + 1, in xnu as in FreeBSD; a Mac's login session is 100001).  The server has no table of them, so it cannot refuse an id of this range that no
+ * process has, nor compare it with the caller's own audit session as the real server does (another session needs an entitlement there). */
+static int asid_assigned(uint32_t asid) { return asid >= 100000 && asid != UINT32_MAX; }
+static int auid_has_session(uint32_t auid)
+{
+	if (auid == 0 || auid == UINT32_MAX) return 0;		/* 0: no user given; -1: AU_DEFAUDITID */
+	uid_t u = (uid_t)auid; int on_console, login_done;
+	wsd_session_state(&u, &on_console, &login_done);
+	return on_console;
+}
 /* The dictionary of CGSessionCopyCurrentDictionary() when no client has set one (29015): the keys a logged-in session of macOS 26.7.2 has that this server knows (the Mac's: CGSSessionUniqueSessionUUID, the audit
  * and group ids, the safe boot flags, the long user name and kSCSecuritySessionID too).  Without kCGSessionLoginDoneKey the Mac's frameworks take the session for the login window's: OSDManager then
  * sends the volume display to com.apple.OSDUIHelper instead of ControlCenter.  serialized as a binary property list. */
@@ -283,7 +293,11 @@ int sls_sessctl_dispatch(conn *c, const uint8_t *buf, size_t len)
 		return reply_simple(c->fd, h, 0);
 	case 29016: {                                                                  /* __XCopySessionClientDictionary (what SLSCopySessionPropertiesTemporaryBridge sends): size 0x2c; reply complex 0x38 with the serialized dictionary out of line */
 		if (!simple_ok(h, len, 0x2c)) return reply_simple(c->fd, h, -304);
-		int i = sidx(console_session); uint8_t *own = NULL; const uint8_t *d = i < 0 ? NULL : sess[i].dict; size_t n = i < 0 ? 0 : sess[i].dict_len;
+		/* the three factors of session_for_mapping_factors (26.7.2): the audit session id ('asid'), the user ('auid') and the CGS session id ('cgsid'), tried in this order; no session for any of them: 1000 (a request
+		 * of zeros, as recorded).  The real client on pearOS sends the kernel's audit session id (100000), no audit user (-1) and no cgsid */
+		uint32_t asid = rd32(buf, 0x20), auid = rd32(buf, 0x24), cgsid = rd32(buf, 0x28);
+		if (!asid_assigned(asid) && !auid_has_session(auid) && sidx(cgsid) < 0) return reply_simple(c->fd, h, 1000);
+		int i = sidx(cgsid) >= 0 ? sidx(cgsid) : sidx(console_session); uint8_t *own = NULL; const uint8_t *d = i < 0 ? NULL : sess[i].dict; size_t n = i < 0 ? 0 : sess[i].dict_len;
 		if (!d) { n = session_dict(c->uid, &own); d = own; }
 		uint8_t m[0x38]; memset(m, 0, sizeof m);
 		fill_reply_header((mach_msg_header_t *)m, h, sizeof m, 1);
