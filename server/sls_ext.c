@@ -22,6 +22,7 @@ int sls_hotkey_dispatch(conn *c, const uint8_t *buf, size_t len);
 void sls_hotkey_owner_cleanup(uint32_t owner);
 int sls_harvest_reply(conn *c, const uint8_t *buf, size_t len);
 int sls_generic_reply(conn *c, const uint8_t *buf, size_t len);
+int sls_capture_dispatch(conn *c, const uint8_t *buf, size_t len);
 
 int sls_ext_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
@@ -30,6 +31,8 @@ int sls_ext_dispatch(conn *c, const uint8_t *buf, size_t len)
 		rc = sls_display_dispatch(c, buf, len);
 		if (rc != -2) return rc;
 	}
+	rc = sls_capture_dispatch(c, buf, len);
+	if (rc != -2) return rc;
 	rc = sls_hotkey_dispatch(c, buf, len);         /* first: header-only requests (GetGlobalHotKeyOperatingMode) would otherwise get the recorded reply */
 	if (rc != -2) return rc;
 	rc = sls_tap_dispatch(c, buf, len);               /* before the session family, whose recorded replies for header-only requests are the connection port's -303 */
