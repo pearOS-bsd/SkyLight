@@ -1,5 +1,7 @@
 /* Hot keys: the per-connection ones (GetHotKey, SetHotKey, ...Enabled, ...Type, RemoveHotKey), the per-connection operating mode and the session's symbolic hot key table
- * (value + enabled bit for ids 0..0x108). Layouts from the decompiled routines. The hot key records are kept; events are not matched against them yet. */
+ * (value + enabled bit for ids 0..0x108). Layouts from the decompiled routines.
+ * A pressed key is matched against the per-connection hot keys and against the symbolic ones a connection registered (SetSymbolicHotKey, 30209: what the Mac's SystemUIServer does for the screenshot keys);
+ * the owner gets a system-defined event of subtype 6 with its own id (CGXCheckForHotKey -> SLSCreateSystemHotKeyCombinationEvent of the real server). */
 #include "wsd_priv.h"
 #include <string.h>
 
@@ -12,6 +14,9 @@ static struct { int valid; uint16_t key, mods; uint32_t flags; int enabled; } sy
 typedef struct { uint8_t valid; uint16_t chr, keycode; uint32_t mods; uint8_t enabled; } sym_default;
 extern const sym_default sls_sym_defaults[NSYM];       /* generated: a fresh session's table, recorded on a macOS runner */
 static int sym_ready;
+#define MAXSYMREG 128
+static struct { int used; uint32_t owner; uint64_t id; uint32_t sym; } symreg[MAXSYMREG];
+#define HK_MODS 0x1e0000u       /* shift, control, option, command: what a hot key is compared by */
 static void sym_init(void)
 {
 	if (sym_ready) return;
@@ -35,7 +40,22 @@ int sls_symbolic_hotkey(uint32_t id, uint16_t *key, uint16_t *mods, uint32_t *fl
 void sls_hotkey_owner_cleanup(uint32_t owner)
 {
 	for (int i = 0; i < MAXHK; i++) if (hk[i].used && hk[i].owner == owner) hk[i].used = 0;
+	for (int i = 0; i < MAXSYMREG; i++) if (symreg[i].used && symreg[i].owner == owner) symreg[i].used = 0;
 	for (int i = 0; i < 64; i++) if (hkmode[i].used && hkmode[i].owner == owner) hkmode[i].used = 0;
+}
+
+/* the hot key that a key press with these modifiers is: 1 with its owner connection and the owner's id, 0 none */
+int sls_hotkey_match(int keycode, uint32_t flags, uint32_t *owner, uint64_t *id)
+{
+	sym_init();
+	for (int i = 0; i < MAXSYMREG; i++) {
+		if (!symreg[i].used) continue;
+		uint32_t k = symreg[i].sym;
+		if (sym[k].valid && sym[k].enabled && sym[k].mods == keycode && (sym[k].flags & HK_MODS) == (flags & HK_MODS)) { *owner = symreg[i].owner; *id = symreg[i].id; return 1; }
+	}
+	for (int i = 0; i < MAXHK; i++)
+		if (hk[i].used && !hk[i].disabled && hk[i].mods == keycode && (hk[i].flags & HK_MODS) == (flags & HK_MODS)) { *owner = hk[i].owner; *id = hk[i].id; return 1; }
+	return 0;
 }
 
 static int reply_u32x3(conn *c, const mach_msg_header_t *h, uint32_t a, uint32_t b, uint32_t d)
@@ -84,10 +104,23 @@ int sls_hotkey_dispatch(conn *c, const uint8_t *buf, size_t len)
 		hk[i].disabled = rd32(buf, 0x28) == 0;
 		return reply_simple(c->fd, h, 0);
 	}
+	case SLS_MSG_SetSymbolicHotKeyWithOption: {                                    /* id u64@0x20, symbolic hot key@0x28, options@0x2c, size 0x30; 0 (the client refuses ids above 0x104 itself) */
+		if (!simple_ok(h, len, 0x30)) return reply_simple(c->fd, h, -304);
+		uint64_t id; memcpy(&id, buf + 0x20, 8);
+		uint32_t k = rd32(buf, 0x28);
+		if (k >= NSYM) return reply_simple(c->fd, h, 0x3e9);
+		int slot = -1;
+		for (int i = 0; i < MAXSYMREG; i++) if (symreg[i].used && symreg[i].owner == c->id && symreg[i].sym == k) slot = i;
+		for (int i = 0; i < MAXSYMREG && slot < 0; i++) if (!symreg[i].used) slot = i;
+		if (slot < 0) return reply_simple(c->fd, h, 1000);
+		symreg[slot].used = 1; symreg[slot].owner = c->id; symreg[slot].id = id; symreg[slot].sym = k;
+		return reply_simple(c->fd, h, 0);
+	}
 	case SLS_MSG_RemoveHotKey: {                                                   /* id@0x20, size 0x28; 0 (1007 when unknown) */
 		if (!simple_ok(h, len, 0x28)) return reply_simple(c->fd, h, -304);
 		uint64_t id; memcpy(&id, buf + 0x20, 8);
 		int i = hk_find(c->id, id);
+		for (int k = 0; k < MAXSYMREG; k++) if (symreg[k].used && symreg[k].owner == c->id && symreg[k].id == id) { symreg[k].used = 0; if (i < 0) return reply_simple(c->fd, h, 0); }
 		if (i < 0) return reply_simple(c->fd, h, 0x3ef);
 		hk[i].used = 0;
 		return reply_simple(c->fd, h, 0);
