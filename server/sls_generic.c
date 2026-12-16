@@ -112,7 +112,6 @@ static const gen_var_entry gen_var_table[] = {
 	{ 30227, 0, 36, 8 },   /* __XScrollWindowRegionInline */
 	{ 30228, 1, 36, 5 },   /* __XSetWindowListGlobalClipShape */
 	{ 30231, 0, 36, 3 },   /* __XRemoveWindowListGlobalClipShape */
-	{ 30259, 0, 52, 23 },   /* __XHWCaptureWindowListToIOSurface */
 	{ 30262, 0, 36, 5 },   /* __XSetWindowRegionInline */
 	{ 30274, 0, 36, 8 },   /* __XGrantConnectionRightsOnWindowReserving */
 	{ 30284, 0, 36, 16 },   /* __XSetMagicZoom */
