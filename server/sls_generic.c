@@ -29,7 +29,6 @@ static const gen_entry gen_table[] = {
 	{ 30223, 60, 1, 1, 36 },   /* __XSetCIFilterValues */
 	{ 30232, 24, 0, 0, 56 },   /* __XFetchDirtyScreenRegion */
 	{ 30237, 60, 1, 1, 36 },   /* __XSetWindowCaptureExcludeShape */
-	{ 30258, 104, 0, 0, 84 },   /* __XHWCaptureDesktop */
 	{ 30278, 88, 1, 1, 44 },   /* __XHWCaptureDisplayIntoIOSurface */
 	{ 30313, 132, 0, 0, 36 },   /* __XDisplayStreamCreate */
 	{ 30314, 40, 1, 1, 36 },   /* __XDisplayStreamStart */
