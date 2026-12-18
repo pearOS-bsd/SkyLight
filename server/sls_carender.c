@@ -332,6 +332,14 @@ static void repaint(ws_server *srv, int sw, int sh)
 		int any = 0;
 		for (int i = 0; i < ca_nscenes() && i < ncsc; i++) if (csc[i].dirty) any = 1;
 		if (any) for (int i = 0; i < ca_nscenes(); i++) if (ca_scene_hosts(i)) { ca_mark_dirty(i); ca_scene_dirty_all(i); }
+		/* a remote context (WebKit's WebContent process makes one with +[CAContext remoteContextWithOptions:], no window of ours) commits before its host layer exists: it got a render window
+		 * of its own then.  When a CALayerHost names it, the window goes (ca_show releases it): the scene of a hosted context is shown again for that */
+		if (any) for (int i = 0; i < ca_nscenes() && i < ncsc; i++) for (int k = 0; k < ca_scene_nroots(i); k++) {
+			cslot_t *st;
+			if (!ca_scene_root_used(i, k) || k >= csc[i].cap) continue;
+			st = slotp(i, k);
+			if (st->cwin && ca_ctx_hosted(ca_scene_root_ctx(i, k))) { ca_mark_dirty(i); break; }
+		}
 	}
 	for (int i = 0; i < ca_nscenes() && i < ncsc; i++) {
 		int nr = ca_scene_nroots(i);
