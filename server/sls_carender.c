@@ -176,7 +176,6 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	int dirty = root >= 0 ? ca_scene_root_take_dirty(scene, root) : 1, fresh = 0;	/* painted again only when the context committed (or its window is new): the Finder keeps the windows of all its menus, a hundred of them are not repainted for every commit */
 
 	int wb = st->was_bound;
-	if (getenv("WSD_CA_SHOW") && ctx >= 100) { static int nt; if (nt++ < 600) fprintf(stderr, "WindowServer: ca_show scene %d slot %d context %u: bound %u dirty %d cwin %u root %d\n", scene, slot, (unsigned)ctx, (unsigned)bound, dirty, (unsigned)st->cwin, root); }
 	if (ctx && !bound && getenv("CA_HOST_DEBUG")) fprintf(stderr, "WindowServer: ca_show context %u unbound: hosted %d was_bound %d window %u\n", (unsigned)ctx, ca_ctx_hosted(ctx), wb, (unsigned)st->cwin);
 	if (ctx && bound) st->was_bound = 1;
 	if (ctx && !bound && (wb || ca_ctx_hosted(ctx))) {	/* a context that left its window (AppKit binds a status item window to a new context when it hosts a scene in it): shown nowhere, as on the Mac;	/* the content of a CALayerHost (a hosted status item scene): the window server shows it inside the host layer only */
@@ -210,6 +209,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 	if (st->cwin && (st->cw != fr.w || st->ch != fr.h)) { ws_release_window(srv, st->cwin); st->cwin = 0; }	/* another size: a new window (its backing has the size) */
 	if (!st->cwin) {
 		const char *lv = getenv("WSD_CA_LEVEL");
+		if (getenv("WSD_CA_SHOW")) fprintf(stderr, "WindowServer: ca_show context %u (scene %d slot %d) needs a render window: bound %u, frame %d,%d %dx%d\n", (unsigned)ctx, scene, slot, (unsigned)bound, fr.x, fr.y, fr.w, fr.h);
 		ws_wid w = ws_create_window(srv, fr);
 		if (!w) { if (getenv("WSD_CA_SHOW")) fprintf(stderr, "WindowServer: ca_show context %u: ws_create_window %dx%d failed\n", (unsigned)ctx, fr.w, fr.h); ca_scene_root_mark_dirty(scene, root); return; }
 		fresh = 1;
