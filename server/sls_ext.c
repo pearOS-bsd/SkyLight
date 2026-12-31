@@ -23,6 +23,7 @@ void sls_hotkey_owner_cleanup(uint32_t owner);
 int sls_harvest_reply(conn *c, const uint8_t *buf, size_t len);
 int sls_generic_reply(conn *c, const uint8_t *buf, size_t len);
 int sls_capture_dispatch(conn *c, const uint8_t *buf, size_t len);
+int sls_remote_dispatch(conn *c, const uint8_t *buf, size_t len);
 
 int sls_ext_dispatch(conn *c, const uint8_t *buf, size_t len)
 {
@@ -32,6 +33,8 @@ int sls_ext_dispatch(conn *c, const uint8_t *buf, size_t len)
 		if (rc != -2) return rc;
 	}
 	rc = sls_capture_dispatch(c, buf, len);
+	if (rc != -2) return rc;
+	rc = sls_remote_dispatch(c, buf, len);             /* 30479: may a remote view be used (ValidateUnobscuredRemoteRegionSecurityToken) */
 	if (rc != -2) return rc;
 	rc = sls_hotkey_dispatch(c, buf, len);         /* first: header-only requests (GetGlobalHotKeyOperatingMode) would otherwise get the recorded reply */
 	if (rc != -2) return rc;

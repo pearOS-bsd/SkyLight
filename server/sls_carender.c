@@ -244,11 +244,6 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
 		else ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
 		st->nhost = ca_painted_hosts(st->host, 4);
-		for (int k = 0; k < st->nhost; k++) {	/* a context of another process is shown here: its owner is told so, as the window server of the Mac does (development/REMOTE-VIEWS.md) */
-			extern void wsd_remote_context_hosted(uint32_t owner, uint32_t ctx);
-			ws_wid w = (ws_wid)wsd_layer_ctx_window(st->host[k].ctx);
-			if (w && bound && ws_window_exists(srv, w) && ws_window_exists(srv, bound) && ws_window_owner(srv, w) != ws_window_owner(srv, bound)) wsd_remote_context_hosted(ws_window_owner(srv, w), st->host[k].ctx);
-		}
 	}
 	if (bound && ws_window_exists(srv, st->cwin)) {
 		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, st->cwin);
@@ -328,6 +323,60 @@ ws_wid sls_render_remote_target(ws_server *srv, ws_wid host, int x, int y, int k
 		}
 	}
 	return 0;
+}
+
+/* What the window server says about every remote view on the screen (development/REMOTE-VIEWS.md): whether something covers it, and whether it is drawn as it is.  Called after the requests of a pass of the
+ * main loop and before a button or a key reaches a remote view.  On the Mac the region is the one that the program of the view names (-[CAContext setUnobscuredRegionOfInterest:]); the whole hosted layer
+ * is looked at here, which is never less. */
+void sls_remote_views_check(ws_server *srv)
+{
+	wsd_remote_views_begin();
+	for (int i = 0; i < ncsc; i++) for (int j = -1; j < csc[i].cap; j++) {
+		cslot_t *st = slotp(i, j);
+		if (!st->cwin || !st->bwin || !st->nhost) continue;
+		ws_rect f;
+		if (ws_window_frame(srv, st->cwin, &f) != 0) continue;
+		for (int k = 0; k < st->nhost; k++) {
+			ca_host *h = &st->host[k];
+			ws_wid w = (ws_wid)wsd_layer_ctx_window(h->ctx), by = 0;
+			if (!w || !ws_window_exists(srv, w) || ws_window_owner(srv, w) == ws_window_owner(srv, st->bwin)) continue;
+			int covered = h->covered || ws_window_rect_obscured(srv, st->cwin, (ws_rect){ f.x + h->x, f.y + h->y, h->w, h->h }, &by);
+			int trusted = !h->faded && ws_window_drawn_trusted(srv, st->cwin) && ws_window_drawn_trusted(srv, st->bwin);
+			static uint64_t said; uint64_t now = (uint64_t)h->ctx << 32 | (uint64_t)by << 3 | (uint64_t)h->covered << 2 | (uint64_t)covered << 1 | (uint64_t)trusted;
+			if (getenv("WSD_REMOTE_DEBUG") && now != said && (said = now)) fprintf(stderr, "WindowServer: remote view context %u at %d,%d %dx%d in window %u: covered %d (tree %d, window %u) trusted %d\n", h->ctx, (int)(f.x + h->x), (int)(f.y + h->y), h->w, h->h, (unsigned)st->bwin, covered, h->covered, (unsigned)by, trusted);
+			wsd_remote_view_state(ws_window_owner(srv, w), h->ctx, !covered, trusted);
+		}
+	}
+	wsd_remote_views_end();
+}
+
+/* ValidateUnobscuredRemoteRegionSecurityToken (30479): {context, the 64-bit token of the unobscured notification} -> one byte, true while the view has been unobscured since then (__XValidateUnobscuredRemoteRegionSecurityToken) */
+int sls_remote_dispatch(conn *c, const uint8_t *buf, size_t len)
+{
+	const mach_msg_header_t *h = (const mach_msg_header_t *)buf;
+	if (h->msgh_id == 30480) {	/* WindowSetTrustedForObscuring: window @0x20, Boolean @0x24; the Dock calls it for its full screen window.  A routine without a reply on the Mac: answered all the same, wsbridge reads and drops the answer of such a request (see PackagesDragWindowRelativeToMouse in wsd.c) */
+		if (len < 0x28) return -2;
+		uint32_t wid; memcpy(&wid, buf + 0x20, 4);
+		int32_t rc = !ws_window_exists(srv, wid) ? 1001 : !wsd_may_trust_for_obscuring(c) ? 1002 : 0;
+		if (!rc) ws_set_window_trusted_for_obscuring(srv, wid, buf[0x24] != 0);
+		if (getenv("WSD_REMOTE_DEBUG")) fprintf(stderr, "WindowServer: window %u trusted for obscuring %d: %d\n", wid, buf[0x24], rc);
+		uint8_t rr[0x24]; memset(rr, 0, sizeof rr);
+		mach_msg_header_t th; fill_reply_header(&th, h, sizeof rr, 0); memcpy(rr, &th, sizeof th);
+		memcpy(rr + 0x18, &WS_NDR, sizeof WS_NDR); memcpy(rr + 0x20, &rc, 4);
+		return ws_ipc_send(c->fd, &(struct iovec){ rr, sizeof rr }, 1, NULL, 0);
+	}
+	if (h->msgh_id != 30479) return -2;
+	if (len < 0x2c) return -2;
+	uint32_t ctx; uint64_t token;
+	memcpy(&ctx, buf + 0x20, 4); memcpy(&token, buf + 0x24, 8);
+	sls_remote_views_check(srv);
+	uint8_t rp[0x28];
+	memset(rp, 0, sizeof rp);
+	mach_msg_header_t rh; fill_reply_header(&rh, h, sizeof rp, 0); memcpy(rp, &rh, sizeof rh);
+	memcpy(rp + 0x18, &WS_NDR, sizeof WS_NDR);
+	rp[0x24] = wsd_remote_view_token_valid(ctx, token);
+	if (getenv("WSD_REMOTE_DEBUG")) fprintf(stderr, "WindowServer: remote view context %u validate token %llu: %d\n", ctx, (unsigned long long)token, rp[0x24]);
+	return ws_ipc_send(c->fd, &(struct iovec){ rp, sizeof rp }, 1, NULL, 0);
 }
 
 /* a window of a client was released (SLSReleaseWindow, or its client went away): the render windows that show it go with it.  Without this the render window of a released menu or panel stayed on the screen
