@@ -130,6 +130,8 @@ typedef struct {
 	int glass_used;
 	int pend_order;		/* the window waits to be ordered in until its content has something to show */
 	int was_bound;		/* the context has had a window of its own */
+	int nhost;		/* the CALayerHosts of the context's picture (remote views), from its last paint */
+	ca_host host[4];
 } cslot_t;
 typedef struct { cslot_t *s; int cap; cslot_t whole; int dirty; } cscene_t;		/* whole: the client's contexts have no root yet, the scene is painted as one */
 static cscene_t *csc; static int ncsc;
@@ -241,6 +243,7 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		ws_surface *u = bound && !(getenv("WSD_NO_UNDER") && *getenv("WSD_NO_UNDER")) ? ws_window_under(srv, bound, b->w, b->h) : NULL;	/* what lies below the glass of the bound window in the tree goes under it (the glass reads it), the rest stays in the render window above */
 		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
 		else ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
+		st->nhost = ca_painted_hosts(st->host, 4);
 	}
 	if (bound && ws_window_exists(srv, st->cwin)) {
 		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, st->cwin);
@@ -295,6 +298,30 @@ void sls_render_follow(uint32_t wid)
 ws_wid sls_render_bound_window(ws_wid rw)
 {
 	for (int i = 0; i < ncsc; i++) for (int j = -1; j < csc[i].cap; j++) { cslot_t *st = slotp(i, j); if (rw && st->cwin == rw && st->bwin) return st->bwin; }
+	return 0;
+}
+
+/* The events of a remote view.  On the Mac the program of a view service gets the pointer and key events itself, with its own window (of the same frame, never ordered in) as the event's window; the host
+ * program hears of a click from the service (ViewBridge).  Traced on macOS 26.7.2 with NSOpenPanel: docs development/REMOTE-VIEWS.md.  So: a CALayerHost of the window that shows a context whose window
+ * belongs to another program and is not on the screen sends the events over it to that window.  key: the Mac's host says so with BKSHIDEventDeliveryManager rules, which pearOS does not serve: the
+ * keyboard goes to a remote view that covers at least half of the key window. */
+ws_wid sls_render_remote_target(ws_server *srv, ws_wid host, int x, int y, int key, int *rx, int *ry)
+{
+	ws_rect f;
+	if (!host || ws_window_frame(srv, host, &f) != 0) return 0;
+	for (int i = 0; i < ncsc; i++) for (int j = -1; j < csc[i].cap; j++) {
+		cslot_t *st = slotp(i, j);
+		if (st->bwin != host || !st->cwin) continue;
+		for (int k = st->nhost - 1; k >= 0; k--) {
+			ca_host *h = &st->host[k];
+			ws_wid w = (ws_wid)wsd_layer_ctx_window(h->ctx);
+			if (!w || w == host || !ws_window_exists(srv, w) || ws_window_on_screen(srv, w) || ws_window_owner(srv, w) == ws_window_owner(srv, host)) continue;
+			if (key ? (long)h->w * h->h * 2 < (long)f.w * (long)f.h : x < h->x || y < h->y || x >= h->x + h->w || y >= h->y + h->h) continue;
+			if (rx) *rx = x - h->x;
+			if (ry) *ry = y - h->y;
+			return w;
+		}
+	}
 	return 0;
 }
 
