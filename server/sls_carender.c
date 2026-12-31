@@ -341,7 +341,7 @@ void sls_remote_views_check(ws_server *srv)
 			ws_wid w = (ws_wid)wsd_layer_ctx_window(h->ctx), by = 0;
 			if (!w || !ws_window_exists(srv, w) || ws_window_owner(srv, w) == ws_window_owner(srv, st->bwin)) continue;
 			int covered = h->covered || ws_window_rect_obscured(srv, st->cwin, (ws_rect){ f.x + h->x, f.y + h->y, h->w, h->h }, &by);
-			int trusted = !h->faded && ws_window_drawn_trusted(srv, st->cwin) && ws_window_drawn_trusted(srv, st->bwin);
+			int trusted = ws_window_drawn_trusted(srv, st->cwin) && ws_window_drawn_trusted(srv, st->bwin);
 			static uint64_t said; uint64_t now = (uint64_t)h->ctx << 32 | (uint64_t)by << 3 | (uint64_t)h->covered << 2 | (uint64_t)covered << 1 | (uint64_t)trusted;
 			if (getenv("WSD_REMOTE_DEBUG") && now != said && (said = now)) fprintf(stderr, "WindowServer: remote view context %u at %d,%d %dx%d in window %u: covered %d (tree %d, window %u) trusted %d\n", h->ctx, (int)(f.x + h->x), (int)(f.y + h->y), h->w, h->h, (unsigned)st->bwin, covered, h->covered, (unsigned)by, trusted);
 			wsd_remote_view_state(ws_window_owner(srv, w), h->ctx, ws_window_on_screen(srv, st->bwin), !covered, trusted);
