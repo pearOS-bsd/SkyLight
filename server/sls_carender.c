@@ -244,6 +244,11 @@ static void ca_show(ws_server *srv, int sw, int sh, int scene, int slot, uint32_
 		if (u) ws_window_set_has_under(srv, bound, ca_paint_root_split(scene, root, b->px, b->w, b->h, (int)b->stride, u->px, (int)u->stride));
 		else ca_paint_root(scene, root, b->px, b->w, b->h, (int)b->stride);
 		st->nhost = ca_painted_hosts(st->host, 4);
+		for (int k = 0; k < st->nhost; k++) {	/* a context of another process is shown here: its owner is told so, as the window server of the Mac does (development/REMOTE-VIEWS.md) */
+			extern void wsd_remote_context_hosted(uint32_t owner, uint32_t ctx);
+			ws_wid w = (ws_wid)wsd_layer_ctx_window(st->host[k].ctx);
+			if (w && bound && ws_window_exists(srv, w) && ws_window_exists(srv, bound) && ws_window_owner(srv, w) != ws_window_owner(srv, bound)) wsd_remote_context_hosted(ws_window_owner(srv, w), st->host[k].ctx);
+		}
 	}
 	if (bound && ws_window_exists(srv, st->cwin)) {
 		int bon = ws_window_on_screen(srv, bound), ron = ws_window_on_screen(srv, st->cwin);
