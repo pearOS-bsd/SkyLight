@@ -28,6 +28,9 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
+#elif defined(__APPLE__)
+/* <libproc.h> brings the mach headers, which clash with mach_compat.h: the one call is declared here */
+int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
 #endif
 #include <errno.h>
 
@@ -446,6 +449,11 @@ static int pid_gone(pid_t pid)
 	{
 		struct kinfo_proc kp; size_t len = sizeof kp; int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
 		if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len > 0) return kp.ki_stat == SZOMB;
+	}
+#elif defined(__APPLE__)
+	{
+		uint32_t bi[34];	/* struct proc_bsdinfo, 136 bytes: pbi_status is the second word */
+		if (proc_pidinfo(pid, 3 /* PROC_PIDTBSDINFO */, 0, bi, sizeof bi) == (int)sizeof bi) return bi[1] == 5 /* SZOMB */;
 	}
 #endif
 	return 0;
