@@ -187,8 +187,8 @@ static int do_place(conn *c, const uint8_t *buf, size_t len, int on_conn)
 	tap_t *t = NULL; purge();
 	for (int i = 0; i < MAXTAPS; i++) if (!taps[i].used) { t = &taps[i]; break; }
 	if (!t) return reply_simple(c->fd, h, 1000);
-	uint32_t owner = c->id; int pid = c->pid;
-	if (on_conn) { conn *o = wsd_conn_by_id(rd32(buf, 0x1c)); if (!o) return reply_simple(c->fd, h, 1007); owner = o->id; pid = o->pid; }
+	uint32_t owner = c->id; int pid = wsd_conn_pid(c);
+	if (on_conn) { conn *o = wsd_conn_by_id(rd32(buf, 0x1c)); if (!o) return reply_simple(c->fd, h, 1007); owner = o->id; pid = wsd_conn_pid(o); }
 	*t = (tap_t){ .used = 1, .id = next_tap++, .owner = owner, .pid = pid, .placement = place, .options = rd32(buf, 0x3c), .mask = rd32(buf, 0x40), .port = rd32(buf, 0x1c), .enabled = 1 };
 	memcpy(&t->target, buf + 0x34, 8); fprintf(stderr, "sls_tap: placed tap %u owner %u pid %d options 0x%x mask 0x%x place %u\n", t->id, t->owner, t->pid, t->options, t->mask, place);
 	uint8_t r[0x2c]; memset(r, 0, sizeof r);
