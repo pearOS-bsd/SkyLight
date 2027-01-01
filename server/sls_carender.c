@@ -28,6 +28,9 @@
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
+#elif defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc.h>
 #endif
 #include <errno.h>
 
@@ -446,6 +449,11 @@ static int pid_gone(pid_t pid)
 	{
 		struct kinfo_proc kp; size_t len = sizeof kp; int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
 		if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 && len > 0) return kp.ki_stat == SZOMB;
+	}
+#elif defined(__APPLE__)
+	{
+		struct proc_bsdinfo bi;
+		if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof bi) == (int)sizeof bi) return bi.pbi_status == SZOMB;
 	}
 #endif
 	return 0;
